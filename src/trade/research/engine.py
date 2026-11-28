@@ -138,6 +138,7 @@ class RunResult:
     funding_estimated: int = 0
     funding_missing: int = 0
     mark_fallback: int = 0
+    neutral_skipped: int = 0
     liquidations: int = 0
     liquidation_loss: float = 0.0
     segments: list[str] = field(default_factory=list)
@@ -299,6 +300,7 @@ class Engine:
             funding_estimated=self.funding_estimated,
             funding_missing=self.funding_missing,
             mark_fallback=self.mark_fallback,
+            neutral_skipped=self.neutral_skipped,
             liquidations=self.liquidations,
             liquidation_loss=self.liquidation_loss,
             segments=labels,
@@ -337,6 +339,7 @@ class Engine:
         self.funding_estimated = 0
         self.funding_missing = 0
         self.mark_fallback = 0
+        self.neutral_skipped = 0
         self.liquidations = 0
         self.liquidation_loss = 0.0
         self.cost_total = 0.0
@@ -737,9 +740,16 @@ class Engine:
             self._shrink_side(ts, -1, ratio / ratio_min)
 
     def _shrink_side(self, ts: int, side: int, scale: float) -> None:
-        """按比例缩小某一侧的现有仓位名义（只缩不放）。"""
+        """按比例缩小某一侧的现有仓位名义（只缩不放）。
+
+        该时刻没有 K 线的仓位（停牌 / 断档）无法在 `open_time = ts` 成交，本次不调整并计数；
+        断档超过 24 小时由 `_handle_gaps` 按 docs/13 §4 强制平仓。
+        """
         for position in list(self.positions.values()):
             if position.side != side:
+                continue
+            if self.market.bars(position.symbol).bar_index(ts) is None:
+                self.neutral_skipped += 1
                 continue
             self._reduce(position, ts, position.notional * scale)
 

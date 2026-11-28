@@ -195,6 +195,7 @@ def _to_param_run(params: Mapping[str, object], result: RunResult) -> ParamRun:
             "funding_estimated": float(result.funding_estimated),
             "funding_missing": float(result.funding_missing),
             "mark_fallback": float(result.mark_fallback),
+            "neutral_skipped": float(result.neutral_skipped),
         },
     )
 
@@ -677,6 +678,7 @@ def _group_meta(run: ParamRun, *, prefix: str) -> dict[str, float]:
         f"{prefix}funding_estimated": float(run.params_meta.get("funding_estimated", 0.0)),
         f"{prefix}funding_missing": float(run.params_meta.get("funding_missing", 0.0)),
         f"{prefix}mark_fallback": float(run.params_meta.get("mark_fallback", 0.0)),
+        f"{prefix}neutral_skipped": float(run.params_meta.get("neutral_skipped", 0.0)),
     }
 
 
@@ -1214,6 +1216,7 @@ def _block_metrics(result: RunResult) -> dict[str, float]:
         "funding_estimated": float(result.funding_estimated),
         "funding_missing": float(result.funding_missing),
         "mark_fallback": float(result.mark_fallback),
+        "neutral_skipped": float(result.neutral_skipped),
         "risk_events": float(len(result.risk_events)),
     }
 

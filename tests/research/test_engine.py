@@ -15,8 +15,8 @@ from tests.research.helpers import (
 )
 from trade.common.risk_rules import RiskLimits
 from trade.common.sizing import SizingConfig
-from trade.research.data import HOUR_MS, MarkBars, MarketData
-from trade.research.engine import Engine, ScenarioOptions
+from trade.research.data import HOUR_MS, Bars, MarkBars, MarketData
+from trade.research.engine import Engine, Position, ScenarioOptions
 from trade.research.interface import EXPOSURE_DIRECTIONAL, EXPOSURE_NEUTRAL, Decision, Target
 from trade.research.view import View
 
@@ -160,6 +160,71 @@ def test_中性策略一止損另一侧被平掉时同一根K线不重复平仓(
     # 没有仓位被平两次
     exits = [(trade.symbol, trade.exit_ts) for trade in result.trades]
     assert len(exits) == len(set(exits))
+
+
+def test_中性调整遇到无K线仓位时跳过并按断档强平() -> None:
+    """每日 β 调整不得对停牌 / 断档币抛错；断档 > 24 小时的仓位由 `_handle_gaps` 强平。
+
+    修复前：服务器 R1 在 2022-02-27 00:00 抛
+    `ValueError: ... 调整 ONEUSDT 仓位缺少该 K 线`（ONEUSDT 数据止于 2022-02-25 23:00，
+    断档 25 小时；每日 β 调整先于 `_handle_gaps` 执行，减仓时取不到 K 线）。
+    """
+    market = make_market(n=200)
+    bars = market.hourly["BBBUSDT"]
+    cut = 96
+    market.hourly["BBBUSDT"] = Bars(
+        symbol="BBBUSDT",
+        open_time=bars.open_time[:cut],
+        open=bars.open[:cut],
+        high=bars.high[:cut],
+        low=bars.low[:cut],
+        close=bars.close[:cut],
+        quote_volume=bars.quote_volume[:cut],
+    )
+    engine = _engine(market, AlwaysNeutralPair())
+    ts = START_MS + 144 * HOUR_MS  # UTC 00:00，BBBUSDT 最后 48 小时没有 K 线
+    engine.run_start_ms = START_MS
+    engine._reset_state(1000.0)
+    entry_ts = ts - 48 * HOUR_MS
+    engine.positions = {
+        "AAAUSDT": Position(
+            symbol="AAAUSDT",
+            side=1,
+            qty=1.0,
+            entry_price=100.0,
+            notional=100.0,
+            sl=0.03,
+            stop_price=97.0,
+            entry_ts=entry_ts,
+            entry_fee=0.0,
+            entry_equity=1000.0,
+            entry_mark=100.0,
+            liquidation_price=81.0,
+            margin=20.0,
+        ),
+        "BBBUSDT": Position(
+            symbol="BBBUSDT",
+            side=-1,
+            qty=10.0,
+            entry_price=100.0,
+            notional=1000.0,
+            sl=0.03,
+            stop_price=103.0,
+            entry_ts=entry_ts,
+            entry_fee=0.0,
+            entry_equity=1000.0,
+            entry_mark=100.0,
+            liquidation_price=119.0,
+            margin=200.0,
+        ),
+    }
+    engine._adjust_neutral_positions(ts)
+    assert engine.neutral_skipped >= 1
+    assert "BBBUSDT" in engine.positions
+    engine._handle_gaps(ts)
+    assert engine.forced == 1
+    assert "BBBUSDT" not in engine.positions
+    assert [trade.reason for trade in engine.trades] == ["delist"]
 
 
 def test_止损触发按止损价加滑点成交并进入冷却() -> None:

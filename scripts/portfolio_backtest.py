@@ -167,6 +167,7 @@ def _smoke(
             "funding_estimated": metrics["funding_estimated"],
             "funding_missing": metrics["funding_missing"],
             "mark_fallback": metrics["mark_fallback"],
+            "neutral_skipped": metrics["neutral_skipped"],
             "cost_total": metrics["cost_total"],
             "funding_total": metrics["funding_total"],
             "long_gross": metrics["long_gross"],
@@ -176,7 +177,8 @@ def _smoke(
             f"[{sizing_mode}] {label}: 交易 {metrics['trades']}，应开仓 {metrics['attempted']}，"
             f"最小下单额丢弃 {metrics['dropped_min_notional']}，"
             f"资金费估算 {metrics['funding_estimated']} / 中位数 {metrics['funding_missing']}，"
-            f"标记价退回 {metrics['mark_fallback']}，实现 β {metrics['realized_beta']:.3f}，"
+            f"标记价退回 {metrics['mark_fallback']}，中性调整跳过 {metrics['neutral_skipped']}，"
+            f"实现 β {metrics['realized_beta']:.3f}，"
             f"alpha 夏普 {metrics['alpha_sharpe']:.3f}"
         )
         records.append(
