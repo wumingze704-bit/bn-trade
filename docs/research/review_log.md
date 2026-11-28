@@ -757,3 +757,48 @@ KeyError: 'YFIIUSDT'
 → `1 failed`：`KeyError: 'BBBUSDT'`；修复后 `tests/research/test_engine.py` 6 passed）。
 1 号第五部分 B 第 15 条 d 款的规格未变，`docs/13` 无需改动。
 处理方式：按 0 号调度第五部分第 5 条 b 款修复；R1 在服务器以新提交重新启动（旧运行未产生任何结果）。
+
+
+## 2026-11-28 14:50 UTC 前置复核（执行 1 号，R1 崩溃后）与 D28 修复
+
+复核对象与最新提交：`src/trade/research/engine.py` `09a3747`、`src/trade/research/pipeline.py` `09a3747`、
+`src/trade/research/metrics.py` `09a3747`、`src/trade/research/portfolio.py` `64dc8f7`、
+`scripts/portfolio_backtest.py` `09a3747`、`configs/research.yaml` `d891327`、
+`configs/sizing_research.yaml` `d891327`、`tests/research/test_credibility.py` `d891327`、
+`src/trade/strategies/` `edcaafd`、`docs/13-研究框架.md` `09a3747`。
+
+逐项结论：
+
+- 1 号第五部分 B 第 1~15 条：未变化的文件沿用 2026-11-28 09:52 UTC 的“符合”结论；本次变化的
+  `engine.py` / `pipeline.py` / `metrics.py` / `portfolio_backtest.py` 逐条复核（数据层、执行口径、
+  止损与强平、中性调整、指标与试验登记、两种权益口径）→ **符合**（新增的跳过逻辑只作用于每日 β 调整中
+  该时刻没有 K 线的仓位，不改变其它任何计算与既有判定）。
+- 第五部分 B 第 14 条结果可信度测试：`pytest -q tests/research tests/strategies` = **117 passed** → 符合。
+- 服务器 HEAD = `e90711e`；`git diff --name-only e90711e..09a3747 -- src scripts configs tests deploy`
+  只有 D28 的 5 个代码 / 测试文件（`engine.py`、`metrics.py`、`pipeline.py`、
+  `scripts/portfolio_backtest.py`、`tests/research/test_engine.py`）与 `docs/13`；代码同步到 `09a3747` 后一致。
+- 已完成轮次数字核对：X1~X4 沿用 09:52 UTC 的逐值核对（与服务器 `grid.json` 一致）；本次另核对 R3：
+  `artifacts/reports/R3/grid.json` 的 `checks` 为 `sharpe_ge_080 false`、`folds_positive_ge_3 false`、
+  `bootstrap_lower_gt_0 false`、`dsr_ge_050 false`、`cost2x_positive false`、`shuffle_all_below_base true`、
+  `delay1_le_base_plus_030 true`、`side_condition false`、`exec_tier_ok false`，第 1 折净收益 −52.52%，
+  与 `rounds/R3.md` 和 ledger 的判定一致 → 符合。
+- 试验一致性：服务器 `EXPERIMENTS.log` 36 条 `kind=tuning` + 24 条 `kind=exec`；`Σ rounds[].trials` = 36
+  = `trials_used` = 36 → 一致。
+
+新缺陷（本次登记并修复）：
+
+| 编号 | 状态 | 违反的规定 | 现状证据 | 影响 |
+| :-- | :-- | :-- | :-- | :-- |
+| D28 | CLOSED | 1 号第五部分 B 第 6 条（持仓币断档强制平仓）与红线 12（不得以崩溃代替正确处理） | `engine.py` 的 `_adjust_neutral_positions` 每天 UTC 00:00 调用 `_shrink_side` → `_reduce`；`_reduce` 在 `bars.bar_index(ts)` 为 None 时抛 `ValueError`。服务器 R1 第二次运行 14:16 UTC 崩溃：`ValueError: 1645920000000 调整 ONEUSDT 仓位缺少该 K 线（红线 12）`；ONEUSDT 的 1h 数据止于 2022-02-25 23:00（合约下架），2022-02-27 00:00 断档 25 小时，本应由 `_handle_gaps`（同一根 K 线的第 7 步）强制平仓，但第 5 步的每日调整先执行并抛错 | R1 整轮中断；崩溃前 `ensure_groups` 未完成、`EXPERIMENTS.log` 未新增记录（仍 36 条 `kind=tuning`、24 条 `exec`），试验次数不计。X0~X4 与 R3 已正常结束（未触发该情形），判定与数字不受影响 |
+
+处理方式：按 0 号调度第五部分第 5 条 b 款修复 D28 —— `_shrink_side` 对该时刻没有 K 线的仓位跳过并计数
+`neutral_skipped`（写入 `RunResult`、指标汇总、试验元数据与回测脚本输出），断档 > 24 小时仍由
+`_handle_gaps` 按 `docs/13` §4 用最后可用收盘价加强制平仓惩罚处理；`docs/13` §3 第 4 条与 §7 增加规格
+（跳过原因与计数）。复现测试
+`tests/research/test_engine.py::test_中性调整遇到无K线仓位时跳过并按断档强平`
+（在 `e90711e` 的 `engine.py` 上运行 → `1 failed`：`ValueError: ... 调整 BBBUSDT 仓位缺少该 K 线`；
+修复后通过）。提交 `09a3747`。修复的服务器验证：R1 全部 24 组 × 2021-02-01 ~ 2022-03-01（含 ONEUSDT
+停牌断档）全部正常结束，无异常；第 20、22 组实际触发 `neutral_skipped`（2 / 1 次），ONEUSDT 等停牌币
+由断档规则强制平仓（结果文件 `artifacts/reports/smoke/r1_gap_check_20261128*.json`，不写 `EXPERIMENTS.log`）。
+其余对象未发现新缺陷，结论：**前置复核通过（D28 已修复）**，
+按第四部分第 8 条 a 款执行 1 号，继续 R1。

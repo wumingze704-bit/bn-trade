@@ -1,5 +1,29 @@
 # 研究循环进度（1 号自动研究循环）
 
+## 当前状态（2026-11-28 14:50 UTC）：R1 第二次运行崩溃 → D28 修复并重启
+
+- R1 第二次运行（服务器 `HEAD = e90711e`，2026-11-28 10:16 UTC 启动）在 14:16 UTC 崩溃：
+  `ValueError: 1645920000000 调整 ONEUSDT 仓位缺少该 K 线（红线 12）`（`artifacts/reports/R1.log`）。
+  原因：ONEUSDT 1h 数据止于 2022-02-25 23:00（合约下架），2022-02-27 00:00 断档 25 小时；
+  每日 β 调整先于 `_handle_gaps` 执行，减仓时取不到该根 K 线。崩溃前 `ensure_groups` 未完成、
+  `EXPERIMENTS.log` 未新增记录（仍 36 条 `kind=tuning`、24 条 `exec`），`trials_used` 不变（36）。
+- 已登记并修复缺陷 D28（`review_log.md` 2026-11-28 14:50 UTC）：中性每日调整对无 K 线仓位跳过并计数
+  `neutral_skipped`，断档 > 24 小时仍由 `_handle_gaps` 强制平仓；复现测试
+  `tests/research/test_engine.py::test_中性调整遇到无K线仓位时跳过并按断档强平`
+  （修复前 1 failed、同样 ValueError，修复后通过）；提交 `09a3747`。
+- 质量命令：`ruff format --check .`（394 files）、`ruff check .`、`mypy --strict`（56 files）、
+  `mypy src/trade/dashboard`（8 files）通过；`pytest -q` = `1 failed, 914 passed, 3 skipped`
+  （唯一失败为本机无 CUDA 的既有 `tests/models/test_dataset.py::test_pinned_cpu_placement`，未改测试）。
+- 服务器最小规模验证（`HEAD = 09a3747`，窗口 2021-02-01 ~ 2022-03-01，信号口径 10,000 USDT，
+  24 组全部跑完、不写 `EXPERIMENTS.log`；结果文件 `artifacts/reports/smoke/r1_gap_check_20261128*.json`）：
+  全部 24 组均正常结束，无异常；ONEUSDT 在 2022-02-25 停牌后被断档规则强制平仓（第 9、10、13、14、20、
+  23、24 组等 `delist_symbols` 含 `ONEUSDT`）；修复分支在真实数据上生效：第 20 组 `neutral_skipped = 2`、
+  第 22 组 `neutral_skipped = 1`，未再抛 `ValueError`。其余币的强平记录：BZRXUSDT（第 5、8 组）、
+  LINAUSDT（第 13、14 组）、XRPUSDT（第 20、22、24 组）、ZECUSDT（第 19、23、24 组）。
+- 下一步：重启 R1 全网格（24 组不变，服务器 `HEAD = 09a3747`）；结束后按 1 号第七部分写 `rounds/R1.md`、
+  更新 ledger 与 `trials_used`（36 + 24 = 60）并提交推送。
+
+
 ## 当前状态（2026-11-28 09:55 UTC）
 
 - 研究重置后第 3 轮：X0~X4 全部 `reported_fail`（`short_report.md` 第一行 `结论：REPORT`），
