@@ -20,8 +20,15 @@
   23、24 组等 `delist_symbols` 含 `ONEUSDT`）；修复分支在真实数据上生效：第 20 组 `neutral_skipped = 2`、
   第 22 组 `neutral_skipped = 1`，未再抛 `ValueError`。其余币的强平记录：BZRXUSDT（第 5、8 组）、
   LINAUSDT（第 13、14 组）、XRPUSDT（第 20、22、24 组）、ZECUSDT（第 19、23、24 组）。
-- 下一步：重启 R1 全网格（24 组不变，服务器 `HEAD = 09a3747`）；结束后按 1 号第七部分写 `rounds/R1.md`、
-  更新 ledger 与 `trials_used`（36 + 24 = 60）并提交推送。
+- R1 第三次启动：2026-11-28 15:19 UTC（服务器本地 23:19 CST），服务器 `HEAD = d1404f5`（与本地一致，
+  含 D28 与本文档提交），tmux 会话 `R1`（启动脚本 `/tmp/start_r1.sh`，`nice -n 10`），日志
+  `artifacts/reports/R1.log`；启动 4 分钟后 RSS ≈ 1.0 GB、CPU ≈ 100%，运行正常。网格 24 组不变。
+- 说明：重启前有一次误启动（未在 tmux 内，2026-11-28 15:13 UTC），运行约 6 分钟后被终止；
+  该进程未进入 `ensure_groups` 落盘阶段，`EXPERIMENTS.log` 仍为 60 行（36 条 `kind=tuning` + 24 条
+  `kind=exec`），`trials_used` 不变（36）。上一次崩溃日志另存为 `artifacts/reports/R1_crash_20261128T1416Z.log`。
+- 下一步：等 R1 进程结束 → 读 `artifacts/reports/R1/grid.json` 与 `EXPERIMENTS.log`（预期新增 24 条
+  `kind=tuning` + 4 条 `kind=exec`）→ 按 1 号第七部分在 `rounds/R1.md` 写结果与判定 → `ledger` 的 R1 行
+  改为 `failed` / `qualified` 并把 `trials_used` 加 24（36 → 60）→ 提交推送 → 按第八部分顺序继续 R2。
 
 
 ## 当前状态（2026-11-28 09:55 UTC）
