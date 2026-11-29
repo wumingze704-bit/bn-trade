@@ -1177,3 +1177,28 @@ KeyError: 'YFIIUSDT'
 - 第二轮结论：除 D58（已 CLOSED）外未再发现“不符合”；“无法核实”项与上节相同（盘口录制分支、`openAlgoOrders` 字段）。
 - 修复提交：见 `progress_research.md` 第二轮小节。
 
+
+## 2026-11-29 11:38 UTC 执行 1 号之前的前置复核（对象：研究框架与 X0 网格）
+
+- 复核对象与提交哈希：`src/trade/research/`、`src/trade/strategies/`、`scripts/portfolio_backtest.py`、`configs/research.yaml`、`configs/strategies/round_X0.yaml` 均为 `6b5e306`（`git log -1 --format=%h -- <路径>`）；服务器 `~/trade` 运行前 `git rev-parse HEAD` = `6b5e3061ae5161e1f2aaaa52b6a177b059b5a34c`（bundle → fetch → `checkout -f --detach`，工作树无本地改动）。
+- 前置标记：`docs/research/SETUP_DONE.md` 与 `docs/research/RESET_DONE.md` 第一行均为“结论：DONE”；`ledger.yaml` 有 `void_history`，`trials_used = 84`。
+- 1 号第五部分 B 第 1~15 条逐条核对（结论、证据）：
+  - 第 1 条数据层与资金费缺失处理：符合（`src/trade/research/data.py` 的 `FundingSeries.settlements_between / mean_between / typical_gap_hours`；`engine.py:574-671` 估算与计数，不按 0 计；`portfolio.py:323-327` 无资金费不允许开仓）。
+  - 第 2 条策略接口与防未来函数：符合（`interface.py`、`view.py:25-33` 的 `require_closed / closed_count`）。
+  - 第 3 条组合层：符合（`portfolio.py:143-236`、`711-779`，上限按“已持仓盯市 + 新建”只缩不放）。
+  - 第 4 条执行模拟：符合（`engine.py:264-271`、`458-504`；`portfolio.py:82-112` 半价差与平方根冲击；本轮 D57 使 `cost2x` 同时放大半价差）。
+  - 第 5 条止损（标记价格触发、2 倍滑点 + 半价差、冷却 24 小时、强平先于止损）：符合（`engine.py:686-724`、`992`）。
+  - 第 6 条下架 / 断档：符合（`engine.py:903-920`，次数与损失 `forced_liquidations / forced_loss`）。
+  - 第 7 条 R5~R8：符合（`common/risk_rules.py`，`engine.py:932-944`）。
+  - 第 8 条情景与 shuffle 种子：符合（`pipeline.py:272`、`engine.py:1027-1040`；X0 的 shuffle 在 `pipeline._SHUFFLE_NOT_APPLICABLE` 记“不适用”）。
+  - 第 9 条指标（含 Deflated Sharpe 主口径、7 天块 bootstrap、复合月化、最差周）：符合（`metrics.py:246-292`、`341-422`；`pipeline._block_metrics`）。
+  - 第 10 条滚动验证与拼接：符合（`engine.run_path` 连续路径、`pipeline` 逐折选参；`tests/research/test_rolling_stage.py` 通过）。
+  - 第 11 条守卫：符合（`stage.py:38-85`）。
+  - 第 12 条测试：符合（`tests/research/` 与 `tests/strategies/` 全部通过）。
+  - 第 13 条缓存与断点续跑：符合（`pipeline.py:383-435` 的 `code_hash / data_hash / config_hash`，`tests/research/test_held_caps.py::test_X0基准曲线哈希不一致时报错`）。
+  - 第 14 条结果可信度测试 a~h：全部实现并通过（`tests/research/test_credibility.py` 等 7 个文件共 `43 passed in 115.90s`，2026-11-29 11:33 UTC 本地）。
+  - 第 15 条 a~n 口径修正：逐款有实现与复现测试（a `metrics.summarize` 多空分项；b `risk_rules.risk_step` reset 恢复重设峰值；c `engine.py:972-980` 反向先平后开；d `portfolio.py:291-297`、`engine.py:1014-1021`；e `view.py:115-127`；f `portfolio.py:407-411`；g `portfolio.py:82-92`；h `interface.rebalance_due`；i `pipeline.py:383-435`；j `portfolio.py:199-236`；k `pipeline` 成分按模式取参；l `dsr.py`；m `metrics.block_bootstrap_mean` 等；n `engine.py:701-722`）。本轮 D55 补齐了“每日中性调整按盯市名义”的缺口。
+- 试验登记一致性：服务器 `artifacts/reports/EXPERIMENTS.log` 解析结果 `{'tuning': 84, 'exec': 36}`，与 `ledger.trials_used = 84` 一致；作废轮次的结果文件已按上轮清单删除，没有“已完成轮次的 rounds 数字”可对照（X0~X4、R1~R4 均待重跑）。
+- 1 号第七部分第 5 条判定项与 `pipeline._checks` 逐项对照：a~e、g~j、l 均实现（f 只报告），i 款四档 500 USDT 与丢弃比例 25% / 夏普 60% 判定一致（`pipeline.py:1334-1407`）。
+- 结论：**符合**，可以执行 1 号并启动 X0（服务器 HEAD 已与本提交一致）。
+

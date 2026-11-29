@@ -1,5 +1,22 @@
 # 研究循环进度（1 号自动研究循环）
 
+
+## 当前状态（2026-11-29 11:38 UTC / 19:38 中国时间）：执行层审计完成，X0 已启动
+
+- 0 号调度第四部分判断：M1~M7 全部完成（`progress_migration.md`）、`RESET_DONE.md` 与 `SETUP_DONE.md` 均为“结论：DONE”、
+  `review_log.md` 无 OPEN 缺陷、`candidates` 为空、`trials_used = 84 < 400`、X0~X4 与 R1~R12 的 `status` 均为 `pending`
+  → 第 8 条 a 款成立，执行 1 号；按 ledger 顺序第一个待跑轮次是 **X0**。
+- 前置复核（2026-11-29 11:38 UTC，详见 `review_log.md`）：研究框架逐条对照 1 号第五部分 B 第 1~15 条全部符合，
+  第 14 条结果可信度测试 `43 passed`，服务器 `EXPERIMENTS.log` 的 `kind=tuning` = 84 与 `trials_used` 一致 → 可以运行。
+- 代码同步：本地 develop `6b5e306` 以 bundle 方式同步到服务器 `~/trade`，`git rev-parse HEAD` = `6b5e3061ae5161e1f2aaaa52b6a177b059b5a34c`，
+  服务器工作树无本地改动；未在服务器执行 `git clean`。
+- X0（`short_basket_baseline`，只做空基准，只用模式 B，N ∈ {10, 20}）：假设与网格已写入 `docs/research/rounds/X0.md`；
+  2026-11-29 11:35:24 UTC 在服务器 tmux 会话 `X0`（`nice -n 10`）启动，日志 `artifacts/reports/X0.log`，
+  结果目录 `artifacts/reports/X0/`；运行前 `trials_used = 84`，本轮 2 组（`kind=tuning`）+ 4 条 `kind=exec`。
+- 下一步：等 `grid.json` 写出后按 1 号第七部分第 4、5 条写诊断与判定，追加 `rounds/X0.md` 结果、更新 `ledger.yaml`
+  （X0 `status` = `reported_pass` / `reported_fail`，`trials` 84 计数内累加），提交推送，然后按顺序启动 X1。
+
+
 > 2026-11-29：`docs/research/rounds/` 下 X0~X4、R1~R3 的判定文档与 `docs/research/short_report.md` 已按使用者要求用 `git rm` 删除（这些轮次的判定因 D38~D53 代码变更作废、需重跑，历史可用 git 恢复）；文中对它们的引用对应文件已不存在，各轮数字仍保留在 `ledger.yaml` 的 `result` 与 `EXPERIMENTS.log`。
 
 ## 2026-11-29 11:22 UTC / 19:22 中国时间：执行层复核第三轮（D54~D57）与修复
