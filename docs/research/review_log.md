@@ -928,3 +928,33 @@ KeyError: 'YFIIUSDT'
 重跑会把同一批网格再登记一次试验；R4 在服务器上以 `HEAD = 227221a`（旧代码）运行，其结果属旧口径。
 - 修复提交：`da22f17`（研究框架代码、`tests/research/test_held_caps.py` 与 `docs/13` 的同一个提交）。
 
+
+## 2026-11-29 07:13 UTC 追加缺陷 D37（已持仓名义改用盯市价）与修复前后对照
+
+- 触发：D29~D36 修完后用同一场景做修复前后对照（16 个币、中性、24 小时调仓、20 天、最大持仓 10），
+  发现修复后仍有 3.01 倍总名义（上限 3.0）。根因是已持仓名义按**入场名义**计入上限，
+  两次调仓之间的盯市漂移不计入。
+- 修复前（`eb08136`，用 `git worktree` 检出旧提交跑同一脚本）：实际最大持仓 **16**（上限 10）、
+  最大总名义 **5.11 倍**权益（上限 3.0）、最大净敞口 1.50；`cap_breaches` 字段不存在。
+- 修复后（`da22f17`）：实际最大持仓 **10**、最大总名义 **3.01 倍**、净敞口 1.50、
+  `cap_breaches = {"total_notional": 456}`。
+
+| 编号 | 状态 | 违反的条款 | 现象 | 影响 |
+| :--- | :--- | :--- | :--- | :--- |
+| D37 | CLOSED | `docs/13` §3 第 5、6 条（总名义 ≤ 权益 × 3、净敞口 ≤ 权益 × 1.5） | 已持仓按入场名义计入上限，价格变动后合计名义偏离盯市口径 | 修复后仍出现 3.01 倍的轻微超限；漂移幅度大时（例如持仓期间权益大幅下降）超限会更明显 |
+
+处理方式：
+- `engine._maybe_decide_and_execute` 改为按决策时刻已收盘的收盘价重估已持仓名义
+  （`qty × open_time < ts` 的最后一根收盘价；取不到时退回该仓位入场名义并计入 `mark_fallback`）。
+- `RunResult` 增加 `cap_peak`（同一批上限的“最大观测值 ÷ 上限”），`_block_metrics` 增加
+  `cap_breach_max_ratio`；`metrics.summarize` 输出 `cap_peak`。`docs/13` §3、§7 同步。
+- 复现测试：`test_已持仓按盯市名义计入上限`（AAAUSDT 翻倍后，第二次调仓的 `held_notional` 约为入场名义的 1.5 倍，
+  入场名义口径会得到 1.0 倍）、`test_组合上限越界按小时计数`（新增 `cap_peak` 断言）。
+- 质量命令（修复后重跑）：`ruff format --check .` = 395 files；`ruff check .` = All checks passed；
+  两组 `mypy` 通过；`pytest -q` = `1 failed, 928 passed, 3 skipped`（唯一失败为既有
+  `tests/models/test_dataset.py::test_pinned_cpu_placement`，本机无 CUDA）；`tests/research tests/strategies` = 131 passed。
+- **残余（未改，需使用者决定）**：上限只在调仓时刻校验，两次调仓之间的盈亏漂移会让合计名义略高于上限
+  （上例 3.01 倍、456 小时、超出 ≤ 0.5%），引擎不会因此自动减仓；是否增加“每个 UTC 日 00:00 按盯市比例
+  强制减仓到上限以内”属于风控口径取舍，未由 Agent 自行决定。
+- 修复提交：`f01114a`（研究框架代码、`tests/research/test_held_caps.py` 与 `docs/13` 的同一个提交）。
+
