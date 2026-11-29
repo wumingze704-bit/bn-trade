@@ -1,5 +1,17 @@
 # 研究循环进度（1 号自动研究循环）
 
+## 当前状态（2026-11-29 06:10 UTC / 14:10 中国时间）：R2 判定 failed，启动 R4
+
+- R2（`funding_carry_ls`，中性，12 组）已在服务器 `HEAD = 4ac8cd0` 上跑完并判定 `failed`
+  （夏普 −0.7306、净 −40.10%、5 折 2 折为正、四档净收益均 < 0、资金费净支出 −3,397.62），详见 `rounds/R2.md`；
+  `trials_used` 60 → 72，`EXPERIMENTS.log` = 72 条 `kind=tuning` + 32 条 `kind=exec`。
+- 前置复核：`review_log.md` 2026-11-29 06:05 UTC（代码未变化、117 项可信度测试通过、无新缺陷、无 OPEN 项）。
+- 下一轮 R4（`configs/strategies/round_R4.yaml`，12 组 = 6 组 `{lookback_days, top_k}` × `{A, B}`，
+  中性、24 小时调仓）。等进程结束后：读 `artifacts/reports/R4/grid.json` 与 `EXPERIMENTS.log`
+  （预期新增 12 条 `kind=tuning` + 4 条 `kind=exec`）→ 在 `rounds/R4.md` 写结果与判定 → `ledger` 的 R4 行改为
+  `failed` / `qualified` 并把 `trials_used` 加 12（72 → 84）→ 提交推送 → 按第八部分顺序继续 R5。
+
+
 ## 当前状态（2026-11-29 00:40 UTC）：R1 判定 failed，启动 R2
 
 - R1（`xs_momentum_ls`，中性，24 组）已在服务器 `HEAD = d1404f5` 上跑完并判定 `failed`

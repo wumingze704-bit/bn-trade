@@ -844,3 +844,27 @@ KeyError: 'YFIIUSDT'
 - 未发现新缺陷，`review_log.md` 无 OPEN 项。结论：**前置复核全部符合**，按第四部分第 8 条 a 款执行 1 号
   （先写 R1 判定，再按第八部分顺序启动 R2）。
 
+
+## 2026-11-29 06:05 UTC 前置复核（执行 1 号之前，对象为 R2 结果）
+
+- 复核对象与最新提交哈希：`src/trade/research/` `09a3747`、`src/trade/strategies/` `edcaafd`、
+  `scripts/portfolio_backtest.py` `09a3747`、`configs/research.yaml` 与 `configs/sizing_research.yaml` `d891327`、
+  `tests/research/` `09a3747` —— 与 2026-11-29 00:32 UTC 复核相同，期间无代码改动
+  （`git diff --name-only 4ac8cd0..HEAD -- src scripts configs tests deploy` 为空）→ **未变化，沿用 00:32 UTC
+  的复核结论**（1 号第五部分 B 第 1~15 条符合、判定实现符合）。
+- 第五部分 B 第 14 条结果可信度测试：`python -m pytest -q tests/research tests/strategies` = **117 passed** → **符合**。
+- 服务器代码：`HEAD = 4ac8cd0`，与本地代码树一致（本地此后只有文档提交 `0b0c185`、`721af01`）→ **符合**。
+  R2 在 `HEAD = 4ac8cd0` 上运行（2026-11-29 00:33 UTC 启动，`grid.json` 生成于 05:25 UTC，文件写入 05:49 UTC）。
+- R2 数字与 `artifacts/reports/R2/grid.json` 逐值核对：选中参数 5 折为 D3/K5/A、D1/K5/A、D1/K5/A、D3/K5/B、
+  D3/K5/B；拼接曲线年化夏普 −0.7306、净 −40.10%、复合月化 −0.937%、最大回撤 42.92%、最长水下 1,140 天、
+  最差月 −10.31%、最差周 −5.49%；交易 9,528、换手 473.8、成本 2,369.24（占毛收益 0.464）、资金费
+  **−3,397.62**、多头毛 −5,641.35、空头毛 +540.14、多空价差毛收益 −5,101.22、实现 β 0.0207、alpha 夏普
+  −0.7674、DSR 4.30e-05（含旧记录敏感性 1.82e-05）、bootstrap 90% [−0.000572, +0.0000127]、分折净收益
+  −17.18% / +2.88% / −23.68% / +13.71% / −19.01%、cost2x −56.70%、delay1 夏普 −1.4245、shuffle 20 个种子
+  −7.0602 ~ −5.7339、四档 500 USDT 夏普 −0.7625 / −1.0689 / −1.1617 / −0.9528 与 `dropped_min_notional`
+  3,148/13,293、4,104/14,107、6,982/16,845、4,899/14,653 → 与 `rounds/R2.md` 一致。
+- 试验登记一致性：服务器 `EXPERIMENTS.log` 72 条 `kind=tuning` + 32 条 `kind=exec`；ledger 的 60 是 R2 登记前
+  的值，R2 的 12 条属新登记，本次补写判定后 72 = 72 → **一致**。
+- 未发现新缺陷，`review_log.md` 无 OPEN 项。结论：**前置复核通过**，按第四部分第 8 条 a 款执行 1 号
+  （写 R2 判定后启动 R4）。
+
