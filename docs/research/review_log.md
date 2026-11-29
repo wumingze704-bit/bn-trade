@@ -1068,7 +1068,7 @@ KeyError: 'YFIIUSDT'
 
 - 触发：使用者要求“剩余的解决，按你推荐的来，并将已作废、需要重新跑的研究成果删除”。
 - 复核对象（修复前）：`HEAD = 9c5308e`；`src/trade/live/{runner,store}.py`、`src/trade/research/engine.py`、`tests/live/`、`tests/research/`、`docs/07`、`docs/13`、`docs/research/ledger.yaml`。
-- 未改风险包络数值；未读取任何未使用最终检验窗口；未访问币安；未启动 shadow / paper / live；未终止服务器上运行中的 R4。
+- 未改风险包络数值；未读取任何未使用最终检验窗口；未访问币安；未启动 shadow / paper / live；未终止服务器上的 R4（它在 2026-11-29 10:12 UTC 自行跑完后，其作废结果一并按清单删除）。
 
 | 编号 | 状态 | 违反的条款 | 证据（修复前） | 处理与复现测试 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -1086,17 +1086,17 @@ KeyError: 'YFIIUSDT'
 
 - 服务器 `~/trade/artifacts`（2026-11-29 10:12 UTC 盘点；用脚本逐项打印后 `rm -rf` 清单内路径）：
   - `reports/X0` 4 文件 / 506,490 B；`reports/X1` 8 / 1,166,799；`reports/X2` 6 / 996,003；`reports/X3` 6 / 904,199；`reports/X4` 6 / 1,162,197；
-  - `reports/R1` 26 / 8,051,309；`reports/R2` 14 / 4,036,347；`reports/R3` 18 / 3,692,104；
+  - `reports/R1` 26 / 8,051,309；`reports/R2` 14 / 4,036,347；`reports/R3` 18 / 3,692,104；`reports/R4` 14 / 4,886,223（旧代码于 2026-11-29 10:12 UTC 跑完，确认进程退出后删除）；
   - `reports/smoke` 14 / 28,515。
-  - 合计 **102 个文件、20,543,963 字节**。
+  - 合计 **116 个文件、25,430,186 字节**。
 - 本地 `artifacts/reports`：`R1_grid_local.json` 34,066 B、`R2_grid_local.json` 24,063 B（合计 2 文件 / 58,129 B）。
-- **未删除**（并在总账 `void_after_audit` 中说明）：`reports/EXPERIMENTS.log`（试验登记，删除会改变 `trials_used` 与 Deflated Sharpe 的试验基数）、`reports/_void_*`（研究重置前的作废历史）、各轮 `.log`（运行证据）、`reports/R4`（服务器上仍以 `HEAD = 227221a` 运行，删除会破坏在跑任务；其结果属旧口径，需重跑）、`docs/research/rounds/*.md` 与总账的各轮 `result`（判定证据链）。
-- 总账新增 `void_after_audit`：X0~X4、R3、R1、R2 的判定作废、需用新代码重跑；R4 属旧口径；`trials_used` 保持 72（试验已消耗，不重复登记）。
+- **未删除**（并在总账 `void_after_audit` 中说明）：`reports/EXPERIMENTS.log`（试验登记，删除会改变 `trials_used` 与 Deflated Sharpe 的试验基数）、`reports/_void_*`（研究重置前的作废历史）、各轮 `.log`（运行证据）、`docs/research/rounds/*.md` 与总账的各轮 `result`（判定证据链）。
+- 总账新增 `void_after_audit`：X0~X4、R3、R1、R2、R4 的判定作废、需用新代码重跑；`trials_used` 由 72 改为 **84**（`EXPERIMENTS.log` 的 `kind=tuning` 实测 84 条，其中 R4 12 条；R4 另有 4 条 `kind=exec`），R4 行 `trials` 由 0 改为 12。试验已消耗，不因删除结果而减少。
 
 ### 仍保留的残余风险（未自行决定）
 
 - 调仓之间的盯市漂移不强制减仓（上轮实测 3.01 倍、≤0.5%、456 小时），需不需要加“每日按盯市强制减仓”属风控口径。
 - paper / live 的 `_close_symbol` 主动平仓路径不写成交明细，其已实现盈亏仍不进入当日 `risk_state.realized_pnl`（本轮未扩大改动范围）。
 - `_verify_stop` 依赖 `openAlgoOrders` 返回 `side` / `quantity` / `triggerPrice` 三个字段，字段名只在 `docs/09` §3.2 的实测路径上确认过，尚未在真实账户验证。
-- R4 需在新代码上重跑；服务器上正在运行的实例仍是旧代码。
+- R4 已在旧代码上跑完（12 次 tuning + 4 次 exec，`trials_used` 已计入 84），结果文件已删除，需在新代码上重跑后才能判定。
 

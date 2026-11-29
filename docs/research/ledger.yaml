@@ -1,6 +1,6 @@
 global_trial_budget: 400
-trials_used: 72
-void_after_audit: "D38~D53 代码变更（9c5308e 起）后，X0~X4、R3、R1、R2 的判定由旧代码产出、已作废；R4 仍在服务器以 HEAD=227221a 运行，其结果也属旧口径。trials_used 不变（试验已消耗，不重复登记）。以上轮次需用新代码重跑后才能重新判定；结果文件已按 2026-11-29 清单删除（见 progress_research.md）。"
+trials_used: 84
+void_after_audit: "D38~D53 代码变更（9c5308e 起）后，X0~X4、R3、R1、R2 的判定由旧代码产出、已作废；R4 已于 2026-11-29 10:12 UTC 用 HEAD=227221a 跑完（12 次 tuning + 4 次 exec 已登记），结果文件同样删除、需重跑。trials_used 不变（试验已消耗，不重复登记）。以上轮次需用新代码重跑后才能重新判定；结果文件已按 2026-11-29 清单删除（见 progress_research.md）。"
 void_history: {trials: 153, rounds: "R1~R10 首次运行", log: "artifacts/reports/_void_20261127T120139Z/EXPERIMENTS.log", reason: "D1~D16 口径缺陷，研究重置时作废"}
 research_start: "2021-02-01"
 research_end: "2026-07-31"
@@ -13,7 +13,7 @@ rounds:                           # 按列出的顺序执行：X 轨（纯做空
   - {id: R3, family: ts_trend, status: failed, trials: 16, result: "信号口径夏普 −0.1768、净 −56.48%、复合月化 −1.531%、最大回撤 67.71%、5 折 2 折为正；仅 g 款通过（shuffle 20 种子最高 −0.3514 < base、delay1 −0.2826）；四档净收益 −60.91% ~ −93.70%、丢弃 61.6%~84.9% → failed，不做修订（rounds/R3.md）"}
   - {id: R1, family: xs_momentum_ls, status: failed, trials: 24, result: "信号口径夏普 −1.0573、净 −47.45%、复合月化 −1.186%、最大回撤 55.07%、5 折 1 折为正；cost2x −62.01%、delay1 夏普 −0.6783 不通过、shuffle 20 种子上限 −4.6033 通过；β 0.0157 通过、alpha 夏普 −1.0888；四档净收益 −41.29% ~ −93.07%、丢弃 10.9%~30.8% → failed，不做修订（rounds/R1.md）"}
   - {id: R2, family: funding_carry_ls, status: failed, trials: 12, result: "信号口径夏普 −0.7306、净 −40.10%、复合月化 −0.937%、最大回撤 42.92%、5 折 2 折为正；资金费净支出 −3397.62、多头毛 −5641.35、空头毛 +540.14；cost2x −56.70%、delay1 夏普 −1.4245（通过）、shuffle 20 个种子 −7.0602 ~ −5.7339（通过）；β 0.0207 通过、alpha −0.7674；四档净收益 −40.70% ~ −86.22%、丢弃 23.7%~41.4% → failed，不做修订（rounds/R2.md）"}
-  - {id: R4, family: xs_reversal_ls, status: pending, trials: 0, result: null}
+  - {id: R4, family: xs_reversal_ls, status: pending, trials: 12, result: "旧代码（HEAD=227221a）已于 2026-11-29 10:12 UTC 跑完并登记 12 次 tuning + 4 次 exec；结果文件按清单删除，需用新代码重跑，未记录判定"}
   - {id: R5, family: ensemble, status: pending, trials: 0, result: null}
   - {id: R6, family: funding_adj_momentum, status: pending, trials: 0, result: null}
   - {id: R7, family: xs_low_vol_ls, status: pending, trials: 0, result: null}

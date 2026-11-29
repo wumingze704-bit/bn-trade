@@ -242,8 +242,8 @@
 - D45 CLOSED：影子盘补齐资金费结算、逐仓强平、下架 / 断档 24 小时强平，并把决策时刻盘口写进 `rebalance_log.detail_json.book`；`shadow_positions` 增 `entry_mark` / `liquidation_price` / `last_funding_ms`（旧库启动时幂等补列）。
 - D51 CLOSED：`strategy_positions` 增 `client_algo_id`；巡检用条件单状态 + `userTrades` 的 `realizedPnl − commission` 登记 R7 止损出场，查询失败只写事件不估算。
 - 顺带：`_book_state` 的保证金诊断改用盯市名义（`docs/13` §3 第 6 条）；`_reconcile_stops` 增加方向 / 数量 / 触发价核对（`_verify_stop`，不一致先挂新后撤旧）。
-- 作废结果清理（红线 13 清单）：服务器删除 `reports/{X0,X1,X2,X3,X4,R1,R2,R3}` 与 `reports/smoke` 共 102 个文件 / 20,543,963 字节；本地删除 `artifacts/reports/{R1_grid_local,R2_grid_local}.json` 共 2 个文件 / 58,129 字节。保留 `EXPERIMENTS.log`、`_void_*`、各轮 `.log`、运行中的 `reports/R4`、`docs/research/rounds/*.md`。
-- 总账新增 `void_after_audit`：X0~X4、R3、R1、R2 判定作废需重跑，R4 属旧口径；`trials_used` 仍为 72。
+- 作废结果清理（红线 13 清单）：服务器删除 `reports/{X0,X1,X2,X3,X4,R1,R2,R3,R4}` 与 `reports/smoke` 共 116 个文件 / 25,430,186 字节（R4 在旧代码上自行跑完后删除）；本地删除 `artifacts/reports/{R1_grid_local,R2_grid_local}.json` 共 2 个文件 / 58,129 字节。保留 `EXPERIMENTS.log`、`_void_*`、各轮 `.log`、`docs/research/rounds/*.md`。
+- 总账新增 `void_after_audit`：X0~X4、R3、R1、R2、R4 判定作废需重跑；`trials_used` 72 → 84（`kind=tuning` 实测 84 条，R4 占 12 条），R4 行 `trials` 0 → 12。
 - 质量命令：`ruff format --check .` 399 files；`ruff check .` 通过；两组 mypy 通过；`pytest -q tests/research tests/strategies tests/live` = 359 passed / 2 skipped。
 - 下一步（未执行，需使用者决定）：用新代码重跑 X0~X4、R3、R1、R2 与 R4（含停掉旧代码的 R4 实例），以及是否补“每日按盯市强制减仓”。
 
