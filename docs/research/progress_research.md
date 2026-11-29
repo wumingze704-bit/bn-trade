@@ -233,7 +233,7 @@
   - D51（OPEN）：paper / live 无法识别“止损被触发”，R7 连续止损暂停不生效，需使用者决定是否补做（涉及状态库字段）。
 - 修复提交 `9c5308e`；新增 `tests/live/test_execution_audit.py`（5 项），`tests/research/test_execution_layer.py` 追加 2 项。
 - 质量命令：`ruff format --check .` 399 files；`ruff check .` 通过；两组 mypy 通过；`pytest -q tests/research tests/strategies tests/live` = 351 passed / 2 skipped；`pytest -q` = 1 failed（本机无 CUDA 的既有 `test_pinned_cpu_placement`）/ 960 passed / 3 skipped。
-- 最小规模运行：未运行。本地 `data/klines_1h` 为空，按红线 9 不在本地访问币安，也未在东京服务器重跑 `--smoke-months`（本轮研究侧改动只影响中性每日 β 调整与新增的 `forced_loss` 字段，缺少真实数据无法给出数字）。
+- 最小规模运行：在东京服务器临时 worktree `/tmp/audit2`（`HEAD = 6a357ac`）+ 临时总账（`research_start = 2025-07-01`，窗口 2026-05-01 ~ 2026-07-31）+ `configs/strategies/round_R4.yaml`（中性 `xs_reversal_ls`）跑通两种仓位模式：fixed_risk 信号口径交易 525 / 应开仓 457 / 夏普 −2.797，执行口径 487 / 462 / 丢弃 25 / 夏普 −2.911；vol_target 信号口径 511 / 456 / 丢弃 4 / β 0.022 / alpha −0.006，执行口径 369 / 492 / 丢弃 155 / 夏普 −2.516。输出 `/tmp/audit2/artifacts/reports/smoke/20261129T1002*Z.json`、`20261129T100603Z.json`（服务器临时目录，未提交）；未改动 `~/trade` 工作树与运行中的 R4 进程。
 - 对既有判定的影响：`code_hash` 变化使 `artifacts/reports/*/groups/` 缓存失效；D53 只改变中性持仓跨 UTC 日 00:00 的减仓路径。X0~X4、R3、R1、R2 与服务器上的 R4 均为旧代码产出，是否作废重跑由使用者决定（未重跑任何已判定轮次）。
 
 - 结果（信号口径 10,000 USDT）：选中参数随折为 L3/K5（前两折）与 L3/K3（后三折），拼接曲线年化夏普

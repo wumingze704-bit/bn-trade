@@ -1043,7 +1043,11 @@ KeyError: 'YFIIUSDT'
 - `mypy --strict src/trade/common src/trade/backtest src/trade/live` = `Success: no issues found in 56 source files`；`mypy src/trade/dashboard` = `Success: no issues found in 8 source files`
 - `python -m pytest -q tests/research tests/strategies tests/live` = `351 passed, 2 skipped`
 - `python -m pytest -q` = `1 failed, 960 passed, 3 skipped`（唯一失败为本机无 CUDA 的既有 `tests/models/test_dataset.py::test_pinned_cpu_placement`，未修改任何测试）
-- 服务器最小规模运行：**未运行**。本地 `data/klines_1h` 为空目录（0 个币），按红线 9 不得在本地访问币安；本轮改动的研究侧代码只影响中性每日 β 调整与 `forced_loss` 字段，尚未在东京服务器上以新提交重跑 `--smoke-months`（原因见完成报告）。
+- 服务器最小规模运行（东京服务器，只读使用 `~/trade/data` 与 `~/trade/artifacts/exchange_info` 的符号链接，未改动 `~/trade` 工作树与运行中的 R4 进程）：临时 worktree `/tmp/audit2`（`HEAD = 6a357ac`）+ 临时总账 `research_start = 2025-07-01`、窗口 2026-05-01 ~ 2026-07-31（3 个月）、`configs/strategies/round_R4.yaml`（`xs_reversal_ls`，中性，`lookback_days=1, top_k=3`）：
+  - `--smoke-sizing-mode fixed_risk`：信号口径交易 525、应开仓 457、最小下单额丢弃 0、资金费估算 2 / 中位数 0、标记价退回 104、中性调整跳过 0、成本 193.48、资金费 −15.22、年化夏普 −2.797；执行口径交易 487、应开仓 462、丢弃 25、成本 9.36、年化夏普 −2.911。输出 `/tmp/audit2/artifacts/reports/smoke/20261129T100251Z.json`（服务器临时目录，未提交）。
+  - `--smoke-sizing-mode vol_target`：信号口径交易 511、应开仓 456、丢弃 4、资金费估算 26 / 中位数 0、标记价退回 100、中性调整跳过 0、实现 β 0.022、alpha 夏普 −0.006；执行口径交易 369、应开仓 492、丢弃 155、成本 9.35、年化夏普 −2.516。输出 `/tmp/audit2/artifacts/reports/smoke/20261129T100603Z.json`。
+  - 两个模式都正常跑完（D53 的每日 β 复检路径每次 UTC 日 00:00 执行，`neutral_skipped = 0` 表示窗口内没有停牌 / 断档仓位）；这些数字只验证“新代码能跑通且字段齐全”，不是轮次结论（未登记试验、未写 ledger）。
+- 本地不得访问币安：本地 `data/klines_1h` 为空目录（0 个币），研究数据只在服务器上读取（红线 9）。
 
 对既有结果的影响（需使用者决定）：
 
