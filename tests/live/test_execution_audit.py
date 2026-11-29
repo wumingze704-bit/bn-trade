@@ -516,6 +516,143 @@ def _async_ignore() -> Any:
     return _call
 
 
+def _rebalance_runner(
+    store: Store,
+    market: Any,
+    *,
+    decide: Any,
+    qtys: dict[str, float],
+    entries: dict[str, float],
+) -> tuple[Runner, dict[str, Any]]:
+    """构造能跑完整 `_rebalance` 的 Runner，并捕获实际提交的差额。"""
+    runner = _shadow_runner(store, market)
+    runner._portfolio_cfg = make_research_config().portfolio
+    runner._strategy = SimpleNamespace(  # type: ignore[assignment]
+        decide=decide,
+        rebalance_hours=8,
+    )
+    captured: dict[str, Any] = {}
+
+    async def execute(intents: Any, *args: Any, **kwargs: Any) -> list[Any]:
+        captured["intents"] = list(intents)
+        return []
+
+    async def positions() -> tuple[dict[str, float], dict[str, float]]:
+        return dict(qtys), dict(entries)
+
+    async def equity(_qtys: Any) -> float:
+        return 1000.0
+
+    async def margin(_equity: float) -> float:
+        return 950.0
+
+    async def ignore(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    runner._risk = SimpleNamespace(  # type: ignore[assignment]
+        on_equity=lambda **kwargs: False,
+        open_blocked_reason=lambda ts: None,
+    )
+    runner._save_risk_state = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    runner._positions_async = positions  # type: ignore[method-assign]
+    runner._equity = equity  # type: ignore[method-assign]
+    runner._available_margin = margin  # type: ignore[method-assign]
+    runner._execute_intents = execute  # type: ignore[method-assign]
+    runner._sync_positions = ignore  # type: ignore[method-assign]
+    runner._write_scan = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    runner._notify = ignore  # type: ignore[method-assign]
+    runner._decision_books = ignore  # type: ignore[method-assign]
+    runner._last_rebalance_ms = None
+    return runner, captured
+
+
+def test_调仓目标是完整组合_保留同向持仓且中性单侧清仓(tmp_path: Path) -> None:
+    """D54：调仓按“目标 − 实际”执行，策略仍持有的同向仓位必须保留（docs/07 §6、docs/13 §3）。
+
+    修复前：`_rebalance` 只把 `plan_positions` 返回的新建仓位当作目标，已持有的同向仓位不在
+    `targets` 里，`plan_delta` 按“目标为零”把它们平掉——影子盘与实盘因此每个调仓周期都把持仓
+    清空，与研究生/研究口径（红线 4）不一致。
+    """
+    from trade.research.interface import Target
+
+    # 情形 1：方向性策略，策略仍要求持有 AAA 多头 → 本次不得产生任何订单
+    store = Store(tmp_path / "case1.db")
+    market = make_market(symbols=("AAAUSDT", "BBBUSDT"), n=40)
+    runner, captured = _rebalance_runner(
+        store,
+        market,
+        decide=lambda view, held: SimpleNamespace(
+            targets=(Target("AAAUSDT", 1, 0.03, weight=1.0),), exposure="directional"
+        ),
+        qtys={"AAAUSDT": 10.0},
+        entries={"AAAUSDT": 100.0},
+    )
+    try:
+        asyncio.run(runner._rebalance(START_MS + 10 * HOUR_MS))
+    finally:
+        store.close()
+    assert captured.get("intents") == [], "已持有的同向仓位被当成目标为零平掉"
+
+    # 情形 2：中性策略本次目标只有一侧 → 本次不开新仓，已持仓全部按目标为空平掉
+    store2 = Store(tmp_path / "case2.db")
+    runner2, captured2 = _rebalance_runner(
+        store2,
+        market,
+        decide=lambda view, held: SimpleNamespace(
+            targets=(Target("BBBUSDT", 1, 0.03, weight=1.0),), exposure="neutral"
+        ),
+        qtys={"AAAUSDT": 10.0},
+        entries={"AAAUSDT": 100.0},
+    )
+    try:
+        asyncio.run(runner2._rebalance(START_MS + 10 * HOUR_MS))
+    finally:
+        store2.close()
+    intents = captured2.get("intents") or []
+    assert [item.symbol for item in intents] == ["AAAUSDT"]
+    assert all(item.reduce_only for item in intents)
+    assert any(abs(item.qty) > 0 for item in intents), "中性单侧目标必须把已持仓平掉"
+
+
+def test_重启后按状态库恢复当日亏损基准(tmp_path: Path) -> None:
+    """D56：重启后必须恢复当日 00:00 权益，R5 / R6 的当日亏损基准不得被重置（docs/07 §2、§9）。
+
+    修复前：`risk_state` 没有 `day_start_equity` 列，`_restore_risk` 读到 0，重启后
+    `RiskGuard.on_equity` 把当日基准重设为重启时刻权益——同日 8% 的日亏损（R6）不再触发。
+    """
+    store = Store(tmp_path / "state.db")
+    now = START_MS + 10 * HOUR_MS
+    runner = _runner(store, mode="shadow")
+    runner._risk = RiskGuard(
+        limits=_limits(),
+        net_exposure_cap=1.5,
+        net_exposure_grace_min=60,
+        clock_drift_limit_ms=500,
+        order_error_limit=3,
+    )
+    try:
+        assert runner._risk.on_equity(ts_ms=now, equity=1000.0) is False
+        runner._save_risk_state(now, 1000.0)
+        store.commit()
+
+        restarted = _runner(store, mode="shadow")
+        restarted._risk = RiskGuard(
+            limits=_limits(),
+            net_exposure_cap=1.5,
+            net_exposure_grace_min=60,
+            clock_drift_limit_ms=500,
+            order_error_limit=3,
+        )
+        restarted._restore_risk()
+        restored = restarted._risk.state.day_start_equity
+        # 当日亏损 10% > daily_loss_halt 8%：必须按 00:00 基准判定为 R6
+        flatten = restarted._risk.on_equity(ts_ms=now + HOUR_MS, equity=900.0)
+    finally:
+        store.close()
+    assert restored == pytest.approx(1000.0, rel=1e-12)
+    assert flatten is True
+
+
 def test_实盘调仓把已持仓盯市名义交给组合层(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

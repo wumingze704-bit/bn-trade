@@ -1107,3 +1107,59 @@ KeyError: 'YFIIUSDT'
 - 目的：让 0 号调度按 ledger 顺序重新执行这批轮次（否则它会跳过它们、直接从 R4 开始）。
 - 未启动任何研究进程、未改动服务器、未读取任何未使用的最终检验窗口；重跑预计累计至多 168 次试验（预算 400）。
 
+
+
+## 2026-11-29 11:22 UTC 执行层复核第三轮（D54~D57）与修复
+
+- 触发：使用者要求对执行层做审计与实证测试（闭环到“本轮不再发现不符合”）。范围：研究侧 `src/trade/research/{engine,portfolio,metrics,view,data}.py`、`src/trade/common/{sizing,costs,risk_rules}.py`；实盘侧 `src/trade/live/{execution,orders,stops,engine,runner,reconcile,store,riskguard,killswitch,targets}.py`、`scripts/{live_runner,kill_switch,live_watchdog,portfolio_backtest}.py`；逐条核对 `docs/13` §3/§4/§7、`docs/07` §2/§6~§10 与既有 D29~D53 的复现测试。
+- 复核对象（修复前）：`HEAD = 0b442a0`；`src/trade/research/`、`src/trade/live/`、`scripts/`、`tests/research/`、`tests/live/`、`docs/07`、`docs/13`。
+- 未修改风险包络数值；未读取任何未使用最终检验窗口（`final_windows` 全部 `unused`）的数据；未访问币安（本地无代理 / 隧道）；未启动 shadow / paper / live。
+
+| 编号 | 状态 | 违反的条款 | 证据（修复前 file:line） | 影响 |
+| :--- | :--- | :--- | :--- | :--- |
+| D54 | CLOSED | 红线 4、`docs/07` §6（调仓只执行“目标 − 实际”的差额）、`docs/13` §3 | `runner.py:842-849`（修复前）只把 `plan_positions` 返回的**新建**仓位写进 `targets`；`portfolio.py:312-316` 把已同向持有的目标跳过（`kept_symbols`），`targets.py:91-95` 因此按“目标为零”平掉该仓位 | 影子盘 / paper / live 每个调仓周期都把策略仍要求持有的仓位平掉、下一个周期再开：实盘与研究口径不一致（红线 4），换手与成本翻倍、持有期被截断一半；影子盘的收益与一致性数据不能用于上线评估 |
+| D55 | CLOSED | `docs/13` §3 第 4 条（每日 00:00 检查事前 β 敞口 ≤ `beta_abs_max` 与多空名义比） | `engine.py:787-788`、`806-815`（修复前）用 `Position.notional`（入场名义）计算两侧名义；该字段只在开仓与减仓时更新（`engine.py:495`、`876`） | 持仓期间价格漂移后（一条腿涨 50% 时实际 β 敞口 0.333 倍权益），每日检查仍判定“平衡”而不调整；中性路径（R1、R2、R4~R8、R10、R12、X0~X4）的 β 上限失效 |
+| D56 | CLOSED | `docs/07` §2 第 5 条（重启恢复当日风控状态）、§9（R5~R8 每小时判定） | `store.py:90-97`（修复前 `risk_state` 无 `day_start_equity` 列）+ `runner.py:573-588`（`_restore_risk` 读该字段）+ `riskguard.py:82-85`（读到 0 时把当日基准重设为当前权益） | 同一 UTC 日内重启后，R5 / R6 的当日亏损基准变成重启时刻权益：重启前已发生的 7% 日亏损不再计入，8% 熔断可能永不触发 |
+| D57 | CLOSED | `docs/13` §7 情景 `cost2x`（成本 × 2）、§4（成交价 = 开盘 ±（半价差 + 滑点）） | `engine.py:506-509`（修复前 `_half_spread` 不乘 `cost_mult`）而滑点与手续费乘（`engine.py:383`、`485`、`545`） | cost2x 只把滑点与手续费翻倍，半价差（1~3bp）未翻倍：达标条件 5（cost2x 净收益 > 0）的压力低估了约 15%~20% 的成本项 |
+
+处理方式（每个缺陷先写复现测试，运行并记录修复前失败，再修复后通过）：
+
+- D54：`_rebalance` 把 `plan_stats.kept_symbols` 里的现有仓位按**实际数量**写入 `targets`（目标组合 = 新建 + 保留的同向持仓）；同时按 `docs/13` §3 第 4 条，`plan_stats.neutral_one_side` 或“中性目标只有一侧”时 `targets` 为空、把全部持仓平掉。复现测试：`test_调仓目标是完整组合_保留同向持仓且中性单侧清仓`（修复前情形 1 产生 `TradeIntent(AAAUSDT, -10, reduce_only=True)`，即把持仓平掉；修复后无订单；情形 2 仍全部平掉）。
+- D55：新增 `_mark_notionals`（数量 × `open_time < ts` 的最后一根收盘价，取不到退回入场名义并计 `mark_fallback`）；每日中性调整的 β 与多空名义比都改用它；`_shrink_side` 把盯市名义作为缩小基准传给 `_reduce`（新增 `basis_notional` 参数），缩小后的**剩余**数量按 `stepSize` 向下取整，保证缩完的名义 ≤ 目标。复现测试：`test_每日中性调整按盯市名义检查β`（修复前 β 敞口 0.3333 未调整，修复后 0.1000）。
+- D56：`risk_state` 增加 `day_start_equity`（建表 + `_COLUMN_MIGRATIONS` 幂等加列），`_save_risk_state` 写入、`_restore_risk` 恢复。复现测试：`test_重启后按状态库恢复当日亏损基准`（修复前恢复值 0.0、10% 日亏损不触发 R6；修复后 1000.0 且触发 R6）。
+- D57：`_half_spread` 乘 `cost_mult`，使 cost2x 对半价差、滑点与手续费同时生效。复现测试：`test_成本翻倍时半价差也翻倍`（修复前成交价 = 开盘 × (1 + 半价差 + 2 × 滑点)，修复后 = 2 × base 成交价 − 开盘价）。
+- 文档：`docs/13` §3 第 4 条（每日检查按盯市名义、剩余数量向下取整）、§7（cost2x 明确为半价差 / 滑点 / 手续费全部 × 2）；`docs/07` §6（目标组合 = 新建 + 保留的同向持仓、中性单侧清仓）、§10（`risk_state` 字段与重启恢复）。
+- 测试改动说明（红线 11）：未修改、未删除、未跳过任何既有断言；只在 `tests/research/test_execution_layer.py` 末尾追加 2 个用例、`tests/live/test_execution_audit.py` 追加 2 个用例与一个构造辅助函数。
+
+
+本轮对照表摘要（逐条给代码位置；“符合”项均已按当前代码复核，D29~D53 的复现测试全部通过）：
+
+- 决策时刻只用 `open_time + 1h ≤ t` 的 K 线、成交在 `open_time = t` 的开盘价、仓位权益用 t 时刻已知权益：符合（`engine.py:264-271`、`372-374`、`922-930`；`view.py:25-33`）。
+- 止损按 `mark_1h` 触发、成交价含 `stop_slip_mult`（=2）倍滑点 + 半价差、冷却期内不开新仓：符合（`engine.py:686-724`、`992`；`runner.py:1817-1893`）。
+- 逐仓强平价与“强平先于止损成交”、平仓取不到价格抛错：符合（`engine.py:701-722`、`527-537`、`922-930`）。
+- 资金费结算价不用结算时刻之后的价格、缺失不按 0：符合（`engine.py:574-671`；`runner.py:1629-1676`）。
+- 总名义 / 净敞口 / 保证金 / 持仓数按“已持仓（盯市）+ 新建”合计且只缩不放：符合（`portfolio.py:224-235`、`711-779`；`engine.py:984-1009`；`runner.py:820-839`）。
+- 模式 B 缩放含已持仓、中性目标只有一侧时清仓、每日 β 只缩不放且不翻转：符合（`portfolio.py:555-623`、`731-734`；`engine.py:772-940`；D53 与 D55 的复现测试）。
+- 下架 / 断档 24 小时强平（滑点 + 1% 惩罚、次数与损失）、路径结束按最后收盘价平仓：符合（`engine.py:903-920`、`288-294`）。
+- 实盘：有仓位必须有交易所止损、调止损先新后旧、平仓确认清零后才撤条件单、订单状态未知先查询、巡检核对止损方向 / 数量 / 触发价、巡检推进 R5~R8、kill_switch 顺序：符合（`runner.py:998-1243`、`1503-1572`；`stops.py:96-179`；`execution.py:447-498`；`killswitch.py:84-205`）。
+- 影子盘资金费 / 逐仓强平 / 下架断档 / 决策时刻盘口与研究同一口径：符合（`runner.py:961-980`、`1245-1304`、`1629-1893`）。
+- R7 止损出场识别（`clientAlgoId` + `userTrades`）与“查不到就不登记”：符合（`runner.py:683-729`）。
+- 单一实现（研究 / 最终检验 / 影子盘 / 实盘共用组合层与执行口径）：修正 D54 后符合；遗留 `src/trade/live/orders.py` 的 `OrderManager`（SELL-only、`CONTRACT_PRICE`）与 `src/trade/live/engine.py` 的 `LiveEngine` 不在入口路径上（`scripts/live_runner.py` 只装配 `trade.live.runner.Runner`），保留原因见 `decisions.md` 2026-11-24。
+- 无法核实：`docs/13` §4 “有盘口录制时按录制点差中位数只向上校准”——仓库内没有盘口录制管线（无录制数据、无相关配置项），该条件分支从未被触发，无法实证；`docs/07` §8 `_verify_stop` 依赖的 `openAlgoOrders` 字段（`side` / `quantity` / `triggerPrice`）只在 `docs/09` §3.2 的实测路径上确认过，本地无法连接币安复核（红线 9）。
+
+质量命令（本地 Windows，Python 3.11.9）：
+
+- `ruff format --check .` = `390 files already formatted`；`ruff check .` = `All checks passed!`
+- `mypy --strict src/trade/common src/trade/backtest src/trade/live` = `Success: no issues found in 56 source files`；`mypy src/trade/dashboard` = `Success: no issues found in 8 source files`
+- `python -m pytest -q tests/research tests/strategies tests/live` = `363 passed, 2 skipped`
+- `python -m pytest -q` = 记录在 `progress_research.md` 同名小节（唯一既存失败为本机无 CUDA 的 `tests/models/test_dataset.py::test_pinned_cpu_placement`；另观察到 `tests/live/test_notifier_dispatcher.py::test_alert_dedup_merges` 在整套并发运行时偶发失败、单独运行与重跑均通过，属该用例自身的 0.05 秒计时假设，未修改该测试）。
+
+对既有结果的影响（需使用者决定）：
+
+- `engine.py`、`runner.py`、`store.py` 都在 `code_hash` 闭包内，`artifacts/reports/*/groups/` 的断点缓存已失效。
+- D54 只影响影子盘 / paper / live 的调仓行为（研究侧一直保留持仓），不改变研究期回测数字；D56 只影响实盘 / 影子盘重启后的当日风控基准；D57 改变所有轮次 `cost2x` 情景的净收益（更保守），base 情景不变。
+- D55 改变所有中性路径“持仓跨 UTC 日 00:00 且价格漂移”的分支；已作废 / 待重跑的 X0~X4、R1~R4 本来就要重跑，本次未重跑任何已判定轮次、未读取任何未使用的最终检验窗口（红线 2）。
+- 修复提交：见 `progress_research.md` 同名小节。
+
+仍为 OPEN：无（需使用者决定的事项列入下方报告）。
+

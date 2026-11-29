@@ -2,6 +2,35 @@
 
 > 2026-11-29：`docs/research/rounds/` 下 X0~X4、R1~R3 的判定文档与 `docs/research/short_report.md` 已按使用者要求用 `git rm` 删除（这些轮次的判定因 D38~D53 代码变更作废、需重跑，历史可用 git 恢复）；文中对它们的引用对应文件已不存在，各轮数字仍保留在 `ledger.yaml` 的 `result` 与 `EXPERIMENTS.log`。
 
+## 2026-11-29 11:22 UTC / 19:22 中国时间：执行层复核第三轮（D54~D57）与修复
+
+- 本次不是轮次执行，是使用者要求的执行层审计与实证测试：逐文件读完研究侧执行模拟、组合层、共用实现、
+  实盘侧执行与风控、调度入口，逐条对照 `docs/13` §3/§4/§7 与 `docs/07`，新登记并修复 4 个缺陷
+  （D54 影子盘 / 实盘调仓把仍持有的同向仓位平掉、D55 每日中性 β 检查用入场名义、D56 重启后当日亏损基准丢失、
+  D57 `cost2x` 未翻倍半价差），每个都有修复前失败的复现测试，详见 `review_log.md` 同名小节。
+- 质量命令（本地 Windows，Python 3.11.9）：`ruff format --check .` = `390 files already formatted`；
+  `ruff check .` = `All checks passed!`；`mypy --strict src/trade/common src/trade/backtest src/trade/live` = 56 files 通过；
+  `mypy src/trade/dashboard` = 8 files 通过；`pytest -q tests/research tests/strategies tests/live` = `363 passed, 2 skipped`；
+  `pytest -q` 见下方“本轮审计的命令输出”。
+- 未访问币安、未启动任何运行实例、未修改风险包络数值、未读取任何未使用的最终检验窗口。
+- 代码变化使 `code_hash` 失效：`artifacts/reports/*/groups/` 的断点缓存全部失效；X0~X4、R1~R4 的旧数字都是旧口径，
+  需按 0 号第五部分第 5 条 c 款在使用者已确认的前提下重跑（本次未重跑）。
+- 需使用者决定的事项（未自行决定）：① 调仓之间的盯市漂移仍不强制减仓（上轮实测 3.01 倍、≤0.5%、456 小时）；
+  ② paper / live 的 `_close_symbol` 主动平仓路径不写成交明细，其已实现盈亏不进入当日 `risk_state.realized_pnl`；
+  ③ paper / live 的止损出场不设置 `execution.cooldown_hours` 冷却（`docs/07` §9 只对影子盘写明冷却）。
+- 修复提交：本轮工作单元提交（见 `git log`，提交信息 `fix(research|live): ... (D54~D57)`）。
+
+### 本轮审计的命令输出（原文统计行）
+
+- `ruff format --check .` → `390 files already formatted`
+- `ruff check .` → `All checks passed!`
+- `mypy --strict src/trade/common src/trade/backtest src/trade/live` → `Success: no issues found in 56 source files`
+- `mypy src/trade/dashboard` → `Success: no issues found in 8 source files`
+- `python -m pytest -q tests/research tests/strategies tests/live` → `363 passed, 2 skipped in 100.30s`
+- `python -m pytest -q` → `1 failed, 972 passed, 3 skipped, 16 warnings in 191.66s`（唯一失败为本机无 CUDA 的既有
+  `tests/models/test_dataset.py::test_pinned_cpu_placement`，`RuntimeError: Cannot access accelerator device when none is available`，未修改该测试）
+
+
 ## 2026-11-29 07:57 UTC / 15:57 中国时间：执行层审计与修复（D38~D43、D46）
 
 - 本次不是轮次执行，是使用者要求的执行层审计：读 `docs/13` §3/§4/§7、`docs/07` 与执行层全部文件，新增 25 项复现/回归测试

@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS risk_state (
     date TEXT PRIMARY KEY,
     realized_pnl REAL NOT NULL DEFAULT 0,
     peak_equity REAL NOT NULL DEFAULT 0,
+    day_start_equity REAL NOT NULL DEFAULT 0,
     consecutive_losses INTEGER NOT NULL DEFAULT 0,
     halt_flag INTEGER NOT NULL DEFAULT 0,
     safe_mode_reason TEXT
@@ -241,6 +242,8 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "last_funding_ms": "INTEGER NOT NULL DEFAULT 0",
     },
     "strategy_positions": {"client_algo_id": "TEXT"},
+    # 当日 00:00 权益：重启后 R5 / R6 的当日亏损基准据此恢复（docs/07 §2、§9）
+    "risk_state": {"day_start_equity": "REAL NOT NULL DEFAULT 0"},
 }
 
 

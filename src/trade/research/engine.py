@@ -504,9 +504,10 @@ class Engine:
         )
 
     def _half_spread(self, symbol: str, ts: int) -> float:
+        """半价差（docs/13 §4）；cost2x 情景把半价差、滑点与手续费一起乘 `cost_mult`。"""
         view = View(self.market, ts)
         top = top_volume_symbols(view, view.universe_symbols(), self.exec_cfg.half_spread_top_n)
-        return half_spread_for(view, symbol, self.exec_cfg, top)
+        return half_spread_for(view, symbol, self.exec_cfg, top) * self.options.cost_mult
 
     def _close(
         self,
@@ -769,10 +770,32 @@ class Engine:
         del self.positions[position.symbol]
         self._flatten_neutral_other_side(ts)
 
+    def _mark_notionals(self, ts: int) -> dict[str, float]:
+        """各持仓在 `ts` 时刻的盯市名义（数量 × 该时刻已收盘的收盘价，红线 1）。
+
+        取不到已收盘价格的仓位退回入场名义并计入 `mark_fallback`（不静默用 0）。
+
+        Args:
+            ts: 当前时刻，毫秒；使用 `open_time < ts` 的最后一根收盘价。
+
+        Returns:
+            symbol → 名义绝对值，USDT。
+        """
+        notionals: dict[str, float] = {}
+        for symbol, position in self.positions.items():
+            price = self._price_at(symbol, ts - HOUR_MS)
+            if price is None or price <= 0.0:
+                notionals[symbol] = position.notional
+                self.mark_fallback += 1
+            else:
+                notionals[symbol] = position.qty * price
+        return notionals
+
     def _adjust_neutral_positions(self, ts: int) -> None:
         """中性策略每个 UTC 日检查一次事前 β 与多空名义比，只缩不放（docs/13 §3 第 4 条）。
 
-        不换币、不加币：只按比例减少超出范围一侧的现有仓位名义。
+        不换币、不加币：只按比例减少超出范围一侧的现有仓位名义。β 与多空名义比都按
+        `ts` 时刻的盯市名义计算（入场名义与漂移后的实际敞口不同）。
         """
         if self.strategy is None or self.strategy.exposure != EXPOSURE_NEUTRAL:
             return
@@ -784,8 +807,9 @@ class Engine:
         betas = symbol_betas(View(self.market, ts - HOUR_MS), set(self.positions), self.sizing_cfg)
         self._shrink_beta(ts, betas, equity)
         ratio_min, ratio_max = self.sizing_cfg.ls_ratio_range
-        long_total = sum(p.notional for p in self.positions.values() if p.side > 0)
-        short_total = sum(p.notional for p in self.positions.values() if p.side < 0)
+        notionals = self._mark_notionals(ts)
+        long_total = sum(notionals[p.symbol] for p in self.positions.values() if p.side > 0)
+        short_total = sum(notionals[p.symbol] for p in self.positions.values() if p.side < 0)
         if long_total <= 0.0 or short_total <= 0.0:
             self._flatten_neutral_other_side(ts)
             return
@@ -802,14 +826,16 @@ class Engine:
 
         缩放系数必须由目标名义反解：`(另一侧 β 名义 + 上限 × 权益) ÷ 较重侧 β 名义`。
         不能直接用 `上限 ÷ 净敞口`，那会把敞口一次缩到反方向、放大另一侧的失衡。
+        两侧名义都取 `ts` 时刻的盯市名义，价格漂移后的实际敞口必须被看见。
         """
+        notionals = self._mark_notionals(ts)
         long_beta = sum(
-            position.notional * betas[position.symbol]
+            notionals[position.symbol] * betas[position.symbol]
             for position in self.positions.values()
             if position.side > 0
         )
         short_beta = sum(
-            position.notional * betas[position.symbol]
+            notionals[position.symbol] * betas[position.symbol]
             for position in self.positions.values()
             if position.side < 0
         )
@@ -831,26 +857,38 @@ class Engine:
         该时刻没有 K 线的仓位（停牌 / 断档）无法在 `open_time = ts` 成交，本次不调整并计数；
         断档超过 24 小时由 `_handle_gaps` 按 docs/13 §4 强制平仓。
         """
+        notionals = self._mark_notionals(ts)
         for position in list(self.positions.values()):
             if position.side != side:
                 continue
             if self.market.bars(position.symbol).bar_index(ts) is None:
                 self.neutral_skipped += 1
                 continue
-            self._reduce(position, ts, position.notional * scale)
+            basis = notionals[position.symbol]
+            self._reduce(position, ts, basis * scale, basis_notional=basis)
 
-    def _reduce(self, position: Position, ts: int, target_notional: float) -> None:
+    def _reduce(
+        self,
+        position: Position,
+        ts: int,
+        target_notional: float,
+        *,
+        basis_notional: float | None = None,
+    ) -> None:
         """在 `open_time = ts` 的开盘价部分平仓，把名义降到目标值（docs/13 §3 第 4 条）。
 
         Args:
             position: 现有仓位。
             ts: 成交 K 线的 `open_time`。
             target_notional: 目标名义（USDT）；不小于当前名义时不操作。
+            basis_notional: 计算缩小比例所用的当前名义（默认用入场名义）；
+                每日中性调整传入盯市名义，使名义比与 β 的口径一致。
 
         Raises:
             ValueError: 取不到该 K 线或 stepSize（红线 12：不得静默保留原仓位）。
         """
-        if target_notional >= position.notional or position.qty <= 0.0:
+        basis = position.notional if basis_notional is None else basis_notional
+        if basis <= 0.0 or target_notional >= basis or position.qty <= 0.0:
             return
         bars = self.market.bars(position.symbol)
         index = bars.bar_index(ts)
@@ -863,8 +901,12 @@ class Engine:
         spread = self._half_spread(position.symbol, ts)
         slip = self._slip(ts, position.symbol, position.notional)
         price = base * (1.0 - position.side * (spread + slip))
-        ratio = max(0.0, 1.0 - target_notional / position.notional)
-        qty = math.floor(position.qty * ratio / rule.step_size + 1e-9) * rule.step_size
+        ratio = max(0.0, 1.0 - target_notional / basis)
+        # 剩余数量按 stepSize 向下取整：缩完后的名义必须 ≤ 目标（只缩不放且“缩到上限内”）。
+        remaining = (
+            math.floor(position.qty * (1.0 - ratio) / rule.step_size + 1e-9) * rule.step_size
+        )
+        qty = position.qty - remaining
         if qty <= 0.0 or qty >= position.qty:
             return
         gross = position.side * qty * (price - position.entry_price)

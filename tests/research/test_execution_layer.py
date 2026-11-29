@@ -665,6 +665,73 @@ def test_保证金上限计数按盯市名义() -> None:
     assert engine.cap_peak["margin"] == pytest.approx(300.0 / (0.95 * 1000.0), rel=1e-12)
 
 
+def test_每日中性调整按盯市名义检查β() -> None:
+    """D55：价格漂移后每日 00:00 的 β 检查必须按盯市名义（docs/13 §3 第 4 条）。
+
+    修复前：`_shrink_beta` 与多空名义比都按入场名义（`Position.notional`）计算，两条腿入场时
+    等名义、之后一条腿涨 50% 的情况下实际 β 敞口已达 0.33 倍权益，但检查判定“平衡”而不调整。
+    """
+
+    class Neutral:
+        name = "test_neutral_mark"
+        exposure = EXPOSURE_NEUTRAL
+        rebalance_hours = 24
+
+        def decide(self, view: View, held: Mapping[str, int]) -> Decision:
+            return Decision((), EXPOSURE_NEUTRAL)
+
+    market = make_market(n=200)
+    engine = _engine(market, AlwaysLong())
+    engine.strategy = Neutral()  # type: ignore[assignment]
+    engine.run_start_ms = START_MS
+    engine._reset_state(1000.0)
+    ts = START_MS + 50 * HOUR_MS
+    price = float(market.hourly["AAAUSDT"].close[49])
+    for symbol, side in (("AAAUSDT", 1), ("BBBUSDT", -1)):
+        engine.positions[symbol] = Position(
+            symbol=symbol,
+            side=side,
+            qty=10.0,
+            entry_price=price,
+            notional=10.0 * price,
+            sl=0.03,
+            stop_price=price * (1.0 - side * 0.03),
+            entry_ts=START_MS,
+            entry_fee=0.0,
+            entry_equity=1000.0,
+            entry_mark=price,
+            liquidation_price=price * (1.0 - side * 0.19),
+            margin=10.0 * price / 5.0,
+        )
+    # 只有多头腿涨幅 50%：盯市名义 1500 vs 1000，权益 1500，β 敞口 0.333 > 0.10
+    market.hourly["AAAUSDT"].close[49:] = price * 1.5
+    engine._adjust_neutral_positions(ts)
+    long_mark = engine.positions["AAAUSDT"].qty * price * 1.5
+    short_mark = engine.positions["BBBUSDT"].qty * price
+    equity = 1500.0
+    assert abs((long_mark - short_mark) / equity) <= engine.sizing_cfg.beta_abs_max + 1e-9
+    assert long_mark < 10.0 * price * 1.5
+
+
+def test_成本翻倍时半价差也翻倍() -> None:
+    """D57：cost2x 把半价差、滑点与手续费全部 × 2（docs/13 §4、§7）。
+
+    修复前：半价差没有乘 `cost_mult`，cost2x 的成交价只把滑点与手续费翻倍，压力情景低估成本。
+    """
+
+    market = make_market(n=200, drift_by_symbol={"AAAUSDT": 0.0005})
+    start = START_MS + 72 * HOUR_MS
+    base = _engine(market, AlwaysLong()).run(start, start + HOUR_MS)
+    doubled = _engine(
+        market, AlwaysLong(), options=ScenarioOptions(name="cost2x", cost_mult=2.0)
+    ).run(start, start + HOUR_MS)
+    assert base.trades and doubled.trades
+    open_price = float(market.hourly["AAAUSDT"].open[72])
+    base_entry = base.trades[0].entry_price
+    # 买入价 = 开盘价 × (1 + 半价差 + 滑点)：两项都翻倍时 = 2 × base_entry − open_price
+    assert doubled.trades[0].entry_price == pytest.approx(2.0 * base_entry - open_price, rel=1e-12)
+
+
 def test_路径结束按最后收盘价平仓且计入统计() -> None:
     """运行结束时未平仓位按最后一根收盘价平仓（加常规成本）并计入交易统计（docs/13 §4）。"""
     market = make_market(n=160)

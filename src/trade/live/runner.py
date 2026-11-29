@@ -42,7 +42,7 @@ from trade.live.store import Store
 from trade.live.targets import TradeIntent, held_directions, net_exposure, plan_delta
 from trade.research.config import ExecutionConfig, PortfolioConfig
 from trade.research.data import DAY_MS, HOUR_MS
-from trade.research.interface import Strategy, Target
+from trade.research.interface import EXPOSURE_NEUTRAL, Strategy, Target
 from trade.research.portfolio import half_spread_for, plan_positions
 from trade.research.view import View
 from trade.strategies.registry import build_strategy
@@ -823,7 +823,7 @@ class Runner:
             symbol: until for symbol, until in self._blocked_until.items() if until > hour_start
         }
         decision = self._strategy.decide(view, held)
-        planned, _stats = plan_positions(
+        planned, plan_stats = plan_positions(
             decision,
             view=view,
             equity=base_equity,
@@ -840,6 +840,19 @@ class Runner:
         books = await self._decision_books(decision.targets)
         step_sizes = {symbol: self._rules_for(symbol).step_size for symbol in self._feed.rules()}
         targets: dict[str, float] = {}
+        # 中性策略本次目标只有一侧：本次不开新仓，已持仓按目标为空全部平掉（docs/13 §3 第 4 条）
+        neutral_one_side = (
+            decision.exposure == EXPOSURE_NEUTRAL
+            and bool(decision.targets)
+            and len({target.side for target in decision.targets}) < 2
+        )
+        if not (plan_stats.neutral_one_side or neutral_one_side):
+            # 调仓目标是“完整组合”：组合层已跳过的同向持仓保留实际数量，只对新仓做差额，
+            # 否则已持有的仓位会被当成目标为空平掉，与研究口径不一致（docs/07 §6、红线 4）。
+            for symbol in sorted(plan_stats.kept_symbols):
+                qty = float(qtys.get(symbol, 0.0))
+                if abs(qty) > 1e-9:
+                    targets[symbol] = qty
         for position in planned:
             qty = round_step_qty(
                 position.notional / position.price_estimate, step_sizes[position.symbol]
@@ -1454,7 +1467,11 @@ class Runner:
         )
 
     def _save_risk_state(self, now_ms: int, equity: float) -> None:
-        """把当日风控状态写入状态库（看板读取；停机标志同步旧表）。"""
+        """把当日风控状态写入状态库（看板读取；停机标志同步旧表）。
+
+        当日 00:00 权益一并写入：重启后 R5 / R6 的当日亏损基准不能重设为重启时刻权益
+        （docs/07 §2 第 5 条、§9）。
+        """
         day = datetime.fromtimestamp(now_ms / 1000, tz=UTC).strftime("%Y-%m-%d")
         row = self._store.get_risk_state(day)
         realized = float(row["realized_pnl"]) if row is not None else 0.0
@@ -1464,6 +1481,7 @@ class Runner:
             day,
             realized_pnl=realized,
             peak_equity=max(self._risk.state.peak_equity, equity),
+            day_start_equity=float(self._risk.state.day_start_equity),
             consecutive_losses=self._risk.state.consecutive_losses,
             safe_mode_reason=self._risk.safe_reason,
         )
