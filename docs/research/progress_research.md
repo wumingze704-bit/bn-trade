@@ -15,6 +15,9 @@
   结果目录 `artifacts/reports/X0/`；运行前 `trials_used = 84`，本轮 2 组（`kind=tuning`）+ 4 条 `kind=exec`。
 - 下一步：等 `grid.json` 写出后按 1 号第七部分第 4、5 条写诊断与判定，追加 `rounds/X0.md` 结果、更新 `ledger.yaml`
   （X0 `status` = `reported_pass` / `reported_fail`，`trials` 84 计数内累加），提交推送，然后按顺序启动 X1。
+- 2026-11-29 11:50 UTC 观察：X0 进程仍在运行（`portfolio_backtest.py --grid round_X0.yaml`，CPU ~98%、RSS ~1.0 GB，
+  已运行约 12 分钟，尚未写第一组结果）；本轮因上下文接近上限按 0 号第九部分第 0 条 c 款先写进度并提交再停，
+  **服务器上的 X0 继续运行**，下次会话读取 `artifacts/reports/X0/grid.json` 与 `EXPERIMENTS.log` 判定后接着跑 X1~X4。
 
 
 > 2026-11-29：`docs/research/rounds/` 下 X0~X4、R1~R3 的判定文档与 `docs/research/short_report.md` 已按使用者要求用 `git rm` 删除（这些轮次的判定因 D38~D53 代码变更作废、需重跑，历史可用 git 恢复）；文中对它们的引用对应文件已不存在，各轮数字仍保留在 `ledger.yaml` 的 `result` 与 `EXPERIMENTS.log`。
