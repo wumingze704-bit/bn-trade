@@ -86,8 +86,9 @@ def test_影子盘按决策整点K线开盘价成交(tmp_path: Path) -> None:
     runner._feed = SimpleNamespace(hourly={"AAAUSDT": bars}, market=lambda: market)  # type: ignore[assignment]
     runner._exec_cfg = _exec_cfg()
     runner._fee_taker = 0.0005
-    runner._pending_shadow = [(TradeIntent("AAAUSDT", 1.0, False), "", 0.01)]
+    runner._pending_shadow = [(TradeIntent("AAAUSDT", 1.0, False), "", 0.01, 100.0)]
     runner._pending_shadow_hour = start // HOUR_MS
+    runner._mark_fallback = 0
     runner._top_symbols = lambda view: frozenset()  # type: ignore[assignment]
     runner._alert = _async_noop  # type: ignore[assignment]
     runner._apply_shadow_fill = (  # type: ignore[assignment]

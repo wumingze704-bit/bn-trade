@@ -27,7 +27,6 @@ from trade.live.control import effective_sizing_from_store
 from trade.live.credentials import check_secret_permissions
 from trade.live.execution import (
     ExchangeExecutor,
-    ExecutionError,
     ExecutionReport,
     ShadowExecutor,
     SymbolRules,
@@ -43,7 +42,7 @@ from trade.live.targets import TradeIntent, held_directions, net_exposure, plan_
 from trade.research.config import ExecutionConfig, PortfolioConfig
 from trade.research.data import HOUR_MS
 from trade.research.interface import Strategy
-from trade.research.portfolio import plan_positions
+from trade.research.portfolio import half_spread_for, plan_positions
 from trade.research.view import View
 from trade.strategies.registry import build_strategy
 
@@ -269,7 +268,7 @@ class Runner:
             )
             self._stops = StopManager(client)
         self._blocked_until: dict[str, int] = {}
-        self._pending_shadow: list[tuple[TradeIntent, str, float]] = []
+        self._pending_shadow: list[tuple[TradeIntent, str, float, float]] = []
         self._pending_shadow_hour: int | None = None
         self._last_hour_id: int | None = None
         self._last_heartbeat_ms = 0
@@ -707,7 +706,10 @@ class Runner:
                 targets[position.symbol] = position.side * qty
         intents = plan_delta(qtys, targets, step_sizes=step_sizes)
         sl_map = {position.symbol: position.sl for position in planned}
-        reports = await self._execute_intents(intents, hour_start, now_ms, entries, sl_map)
+        notionals = {position.symbol: position.notional for position in planned}
+        reports = await self._execute_intents(
+            intents, hour_start, now_ms, entries, sl_map, notional_by_symbol=notionals
+        )
         await self._sync_positions(sl_map)
         self._last_rebalance_ms = now_ms
 
@@ -778,13 +780,20 @@ class Runner:
         now_ms: int,
         entries: Mapping[str, float],
         sl_map: Mapping[str, float],
+        notional_by_symbol: Mapping[str, float] | None = None,
     ) -> list[ExecutionReport]:
         """执行差额：shadow 记入待成交，paper / live 立即下单并挂止损。"""
         if not intents:
             return []
         if self.mode == "shadow":
+            notionals = dict(notional_by_symbol or {})
             self._pending_shadow = [
-                (intent, self._minute_label(hour_start), float(sl_map.get(intent.symbol, 0.0)))
+                (
+                    intent,
+                    self._minute_label(hour_start),
+                    float(sl_map.get(intent.symbol, 0.0)),
+                    float(notionals.get(intent.symbol, 0.0)),
+                )
                 for intent in intents
             ]
             self._pending_shadow_hour = hour_start // HOUR_MS
@@ -810,9 +819,16 @@ class Runner:
                     minute=minute,
                     seq=seq,
                 )
-            except ExecutionError as error:
+            except Exception as error:  # noqa: BLE001 - 单笔失败不得中断循环，也不得留下无止损仓位
                 self._risk.record_order_error(now_ms)
                 await self._alert(f"{intent.symbol} 执行失败：{error}")
+                await self._protect_after_failed_intent(
+                    intent,
+                    sl=sl_map.get(intent.symbol),
+                    minute=minute,
+                    seq=seq,
+                    hour_start=hour_start,
+                )
                 continue
             reports.append(report)
             self._persist_report(intent, report, entries.get(intent.symbol, 0.0))
@@ -826,6 +842,31 @@ class Runner:
 
         self._store.commit()
         return reports
+
+    async def _protect_after_failed_intent(
+        self,
+        intent: TradeIntent,
+        *,
+        sl: float | None,
+        minute: str,
+        seq: int,
+        hour_start: int,
+    ) -> None:
+        """开仓意图执行失败后的兜底：按实际持仓补挂止损，补挂失败立即平仓（红线 7）。"""
+        if intent.reduce_only:
+            # 减仓失败时原止损仍在（reduceOnly 只减仓，不会扩大敞口）
+            return
+        try:
+            await self._sync_symbol_stop(
+                intent.symbol, sl=sl, minute=minute, seq=seq, open_hour_ms=hour_start
+            )
+        except Exception as stop_error:  # noqa: BLE001 - 补挂失败必须平仓并告警
+            await self._alert(f"{intent.symbol} 执行失败后补挂止损失败：{stop_error}；立即平仓")
+            qtys, _ = await self._positions_async()
+            if abs(qtys.get(intent.symbol, 0.0)) > 1e-9:
+                await self._close_symbol(
+                    intent.symbol, qtys[intent.symbol], self._now_ms(), reason="止损补挂失败"
+                )
 
     def _persist_report(
         self, intent: TradeIntent, report: ExecutionReport, entry_price: float
@@ -951,10 +992,12 @@ class Runner:
         if self._pending_shadow_hour is None or hour_id <= self._pending_shadow_hour:
             return
         open_time = self._pending_shadow_hour * HOUR_MS
-        view = View(self._feed.market(), open_time + HOUR_MS)
+        market = self._feed.market()
+        # 与研究引擎同一视角：`open_time + 1h ≤ open_time` 的 K 线才可见（红线 1）。
+        view = View(market, open_time)
         executor = ShadowExecutor(fee_rate=self._fee_taker)
         top = self._top_symbols(view)
-        for intent, _, sl in self._pending_shadow:
+        for intent, _, stop_distance, notional in self._pending_shadow:
             bars = self._feed.hourly.get(intent.symbol)
             if bars is None:
                 await self._alert(f"影子盘成交缺少 {intent.symbol} 的 K 线")
@@ -964,20 +1007,29 @@ class Runner:
                 await self._alert(f"影子盘成交缺少 {intent.symbol} 在 {open_time} 的 1h K 线")
                 continue
             open_price = float(bars.open[index])
-            half_spread = (
-                self._exec_cfg.half_spread_top_bp
-                if intent.symbol in top
-                else self._exec_cfg.half_spread_other_bp
-            ) * _BP
-            vol = view.hourly_vol(intent.symbol, self._exec_cfg.impact_vol_hours)
-            mean_qv = view.mean_quote_volume(intent.symbol, self._exec_cfg.impact_vol_hours)
+            # 半价差含 tickSize 下限、滑点用决策时刻已收盘的数据（与 docs/13 §4 同一实现）
+            half_spread = half_spread_for(view, intent.symbol, self._exec_cfg, top)
             slip = estimate_slip(
-                notional=abs(intent.qty) * open_price,
-                mean_hourly_volume=mean_qv or 0.0,
-                hourly_vol=vol or 0.0,
+                notional=notional if notional > 0.0 else abs(intent.qty) * open_price,
+                mean_hourly_volume=view.mean_quote_volume(
+                    intent.symbol, self._exec_cfg.impact_vol_hours
+                )
+                or 0.0,
+                hourly_vol=view.hourly_vol(intent.symbol, self._exec_cfg.impact_vol_hours) or 0.0,
                 slip_min_bp=self._exec_cfg.slip_min_bp,
                 impact_y=self._exec_cfg.impact_y,
             )
+            stop_price = 0.0
+            if not intent.reduce_only and stop_distance > 0.0:
+                # 影子盘持仓保存止损价（不是止损距离），与研究引擎同一基准：
+                # 决策时刻已收盘的标记价格 × (1 − side × sl)（docs/13 §4）
+                reference = view.mark_close(intent.symbol)
+                if reference is None or reference <= 0.0:
+                    previous = bars.last_index_before(open_time)
+                    reference = float(bars.close[previous]) if previous >= 0 else open_price
+                    self._mark_fallback += 1
+                side = 1 if intent.qty > 0 else -1
+                stop_price = reference * (1.0 - side * stop_distance)
             fill = executor.fill(
                 intent,
                 open_price=open_price,
@@ -986,7 +1038,7 @@ class Runner:
                 ts_ms=open_time,
                 client_id=f"sdw-{alias_for(intent.symbol)}-{self._minute_label(open_time)}",
             )
-            self._apply_shadow_fill(intent, fill, sl, open_time)
+            self._apply_shadow_fill(intent, fill, stop_price, open_time)
         self._pending_shadow = []
         self._pending_shadow_hour = None
         self._store.commit()
@@ -997,8 +1049,10 @@ class Runner:
 
         return top_volume_symbols(view, view.universe_symbols(), self._exec_cfg.half_spread_top_n)
 
-    def _apply_shadow_fill(self, intent: TradeIntent, fill: Any, sl: float, ts_ms: int) -> None:
-        """更新影子盘虚拟持仓与已实现盈亏。"""
+    def _apply_shadow_fill(
+        self, intent: TradeIntent, fill: Any, stop_price: float, ts_ms: int
+    ) -> None:
+        """更新影子盘虚拟持仓与已实现盈亏（`stop_price` 是止损价，不是止损距离）。"""
         candidate = self.candidate.candidate_id
         rows = {str(row["symbol"]): row for row in self._store.list_shadow_positions(candidate)}
         row = rows.get(intent.symbol)
@@ -1045,7 +1099,7 @@ class Runner:
                 side=side,
                 qty=qty,
                 entry_price=entry,
-                sl=sl or 0.0,
+                sl=stop_price,
                 opened_ms=opened_ms,
             )
             # 开仓手续费计入已实现（影子盘权益 = 初始权益 + 累计已实现 + 未实现）
@@ -1193,7 +1247,7 @@ class Runner:
         if control["flatten_requested"]:
             if self.mode == "shadow":
                 self._pending_shadow = [
-                    (intent, self._minute_label((now_ms // HOUR_MS) * HOUR_MS), 0.0)
+                    (intent, self._minute_label((now_ms // HOUR_MS) * HOUR_MS), 0.0, 0.0)
                     for intent in self._close_intents(qtys)
                 ]
                 self._pending_shadow_hour = now_ms // HOUR_MS
@@ -1255,15 +1309,14 @@ class Runner:
                 high = float(bars.high[index])
                 self._mark_fallback += 1
             open_price = float(bars.open[index])
-            view = View(self._feed.market(), hour_start)
+            # 与研究引擎同一口径：视角停在触发 K 线的 open_time（只用该时刻之前已收盘的数据），
+            # 半价差含 tickSize 下限，滑点用持仓名义（入场数量 × 入场价）。
+            view = View(self._feed.market(), bar_ts)
             top = self._top_symbols(view)
-            half_spread = (
-                self._exec_cfg.half_spread_top_bp
-                if symbol in top
-                else self._exec_cfg.half_spread_other_bp
-            ) * _BP
+            half_spread = half_spread_for(view, symbol, self._exec_cfg, top)
+            entry = float(row["entry_price"])
             slip = estimate_slip(
-                notional=qty * open_price,
+                notional=qty * entry,
                 mean_hourly_volume=view.mean_quote_volume(symbol, self._exec_cfg.impact_vol_hours)
                 or 0.0,
                 hourly_vol=view.hourly_vol(symbol, self._exec_cfg.impact_vol_hours) or 0.0,
@@ -1277,7 +1330,6 @@ class Runner:
             base = min(open_price, stop) if side > 0 else max(open_price, stop)
             price = base * (1.0 - cost) if side > 0 else base * (1.0 + cost)
 
-            entry = float(row["entry_price"])
             realized = (price - entry) * qty * side - qty * price * self._fee_taker
             self._store.delete_shadow_position(candidate=self.candidate.candidate_id, symbol=symbol)
             client_id = f"stp-{alias_for(symbol)}-{self._minute_label(now_ms)}"

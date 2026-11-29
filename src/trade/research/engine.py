@@ -851,6 +851,9 @@ class Engine:
         self.turnover += qty * price
         position.qty -= qty
         position.notional = position.qty * position.entry_price
+        # 逐仓保证金按剩余名义重估（docs/13 §4：强平损失 = 入场名义 ÷ leverage）：
+        # 部分减仓后若仍按原保证金计，强平会把已释放的保证金也计成损失。
+        position.margin = position.notional / float(self.sizing_cfg.leverage)
         if position.side > 0:
             self.long_gross += gross
         else:

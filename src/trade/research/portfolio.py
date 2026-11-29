@@ -404,10 +404,12 @@ def _fixed_risk_positions(
             continue
         if result.capped_by is not None:
             stats.capped[result.capped_by] = stats.capped.get(result.capped_by, 0) + 1
-        notional = result.notional * max(0.0, target.weight)
-        if notional <= 0.0:
+        # 模式 A 的权重固定为 1（docs/13 §3 第 1 条）：策略给的 weight 不参与名义缩放，
+        # 只用于判定“权重 ≤ 0 的目标直接丢弃”（模式 B 的相对权重在 _vol_target_positions 处理）。
+        if not np.isfinite(target.weight) or target.weight <= 0.0:
             stats.dropped += 1
             continue
+        notional = result.notional
         weighted.append(
             (
                 target.weight,
