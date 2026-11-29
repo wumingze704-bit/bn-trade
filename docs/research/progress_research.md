@@ -1,6 +1,18 @@
 # 研究循环进度（1 号自动研究循环）
 
 
+## 当前状态（2026-11-29 15:50 UTC / 23:50 中国时间）：X0、X1 已判定，X2 运行中
+
+- X0 → `reported_fail`（夏普 0.4435、净 +13.48%、DSR 0.0269、bootstrap 下限为负），详见 `rounds/X0.md`。
+- X1 → `reported_fail`（夏普 0.3562、净 +9.70%、DSR 0.01485、相对 X0 超额夏普 +0.116），详见 `rounds/X1.md`；
+  服务器 `HEAD = 153f641`，2026-11-29 15:15:49 UTC 出结果。
+- X2（`short_crowded_pump`，4 组 + 20 种子 shuffle）2026-11-29 15:30:42 UTC 在服务器启动（tmux `X2`，`nice -n 10`），
+  20:07 UTC 时已完成 4 组基础运行（`groups/` 4 个文件），正在跑情景与 shuffle。
+- 试验：`kind=tuning = 92`、`kind=exec = 44`；`trials_used = 92`，X0 4、X1 12。剩余 X2、X3、X4 各 4 组。
+- 下一步：X2 结束后写判定并启动 X3，然后 X4；X0~X4 全部结束后写 `docs/research/short_report.md`，
+  按 1 号第十二部分第 5 条停一次（使用者要先看纯做空结果）。
+
+
 ## 当前状态（2026-11-29 14:20 UTC / 22:20 中国时间）：X0 已判定，继续 X1
 
 - X0（`short_basket_baseline`，只做空基准，模式 B，N ∈ {10, 20}）已用新代码（服务器 `HEAD = 6b5e306`）跑完：
