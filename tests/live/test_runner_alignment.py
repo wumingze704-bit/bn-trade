@@ -92,7 +92,7 @@ def test_影子盘按决策整点K线开盘价成交(tmp_path: Path) -> None:
     runner._top_symbols = lambda view: frozenset()  # type: ignore[assignment]
     runner._alert = _async_noop  # type: ignore[assignment]
     runner._apply_shadow_fill = (  # type: ignore[assignment]
-        lambda intent, fill, sl, ts_ms: fills.append(
+        lambda intent, fill, sl, ts_ms, entry_mark=0.0: fills.append(
             {"ts": ts_ms, "price": fill.price, "open": float(bars.open[0])}
         )
     )

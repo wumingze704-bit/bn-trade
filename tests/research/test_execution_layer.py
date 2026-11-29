@@ -641,6 +641,30 @@ def test_每日中性调整把β缩到上限内而不是翻转方向() -> None:
     assert long_notional > 0.85 * 12.0 * price
 
 
+def test_保证金上限计数按盯市名义() -> None:
+    """docs/13 §3 第 6 条：总保证金 = 总名义 ÷ 杠杆，总名义取盯市值而不是入场名义。"""
+    market = make_market(n=48)
+    engine = _engine(market, AlwaysLong())
+    engine.run_start_ms = START_MS
+    engine._reset_state(1000.0)
+    engine.positions["AAAUSDT"] = Position(
+        symbol="AAAUSDT",
+        side=1,
+        qty=10.0,
+        entry_price=100.0,
+        notional=1000.0,
+        sl=0.05,
+        stop_price=95.0,
+        entry_ts=START_MS,
+        entry_fee=0.0,
+        entry_equity=1000.0,
+    )
+    market.hourly["AAAUSDT"].close[:] = 150.0
+    engine._book_state(START_MS + 10 * HOUR_MS, 1000.0)
+    # 盯市名义 10 × 150 = 1500，保证金 1500/5 = 300；入场名义口径只有 200
+    assert engine.cap_peak["margin"] == pytest.approx(300.0 / (0.95 * 1000.0), rel=1e-12)
+
+
 def test_路径结束按最后收盘价平仓且计入统计() -> None:
     """运行结束时未平仓位按最后一根收盘价平仓（加常规成本）并计入交易统计（docs/13 §4）。"""
     market = make_market(n=160)

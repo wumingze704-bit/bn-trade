@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from tests.research.helpers import START_MS, make_market, make_research_config
+from tests.research.helpers import START_MS, make_bars, make_market, make_research_config
 from trade.common.risk_rules import RiskLimits
 from trade.common.sizing import SizingConfig
 from trade.live.execution import ExecutionReport, Fill, ReadOnlyMarketClient, ShadowModeError
@@ -24,7 +24,7 @@ from trade.live.riskguard import RiskGuard
 from trade.live.runner import Runner
 from trade.live.store import Store
 from trade.live.targets import TradeIntent
-from trade.research.data import HOUR_MS
+from trade.research.data import HOUR_MS, MarkBars
 
 
 async def _noop(*args: object, **kwargs: object) -> None:
@@ -141,6 +141,8 @@ def _runner(
     runner._pending_shadow_hour = None
     runner._mark_fallback = 0
     runner._equity_baseline = 1000.0
+    runner._algo_ids = {}
+    runner._engine_closed = set()
     runner._alert = _noop  # type: ignore[assignment]
     return runner
 
@@ -152,6 +154,8 @@ def test_平掉多头后已实现盈亏为正(tmp_path: Path) -> None:
     runner.mode = "paper"
     runner.candidate = SimpleNamespace(candidate_id="C1")  # type: ignore[assignment]
     runner._store = store
+    runner._algo_ids = {}
+    runner._engine_closed = set()
     recorded: list[float] = []
     runner._add_realized = lambda ts, pnl: recorded.append(pnl)  # type: ignore[method-assign]
     report = ExecutionReport(
@@ -257,3 +261,303 @@ def test_影子盘只读客户端拒绝全部交易类接口() -> None:
     for call in calls:
         with pytest.raises(ShadowModeError):
             asyncio.run(call())
+
+
+def _shadow_runner(store: Store, market: Any, *, sizing: SizingConfig | None = None) -> Runner:
+    """构造只填影子盘结算所需属性的 Runner。"""
+    runner = _runner(store, mode="shadow")
+    runner._sizing = sizing or _sizing()
+    runner._risk = SimpleNamespace(record_exit=lambda **kwargs: None)  # type: ignore[assignment]
+    runner._feed = SimpleNamespace(  # type: ignore[attr-defined]
+        hourly=market.hourly,
+        market=lambda: market,
+        rules=lambda: market.rules,
+        status=lambda symbol: "TRADING",
+    )
+    return runner
+
+
+def test_影子盘资金费按已收盘价格与方向结算(tmp_path: Path) -> None:
+    """D45：影子盘按研究口径结算资金费（多头付正费率、结算价用已收盘价）。"""
+    store = Store(tmp_path / "state.db")
+    market = make_market(symbols=("AAAUSDT",), n=40, funding_by_symbol={"AAAUSDT": 0.001})
+    runner = _shadow_runner(store, market)
+    recorded: list[tuple[int, float]] = []
+    runner._add_realized = lambda ts, pnl: recorded.append((ts, pnl))  # type: ignore[method-assign]
+    start = START_MS
+    store.upsert_shadow_position(
+        candidate="C1",
+        symbol="AAAUSDT",
+        side=1,
+        qty=10.0,
+        entry_price=100.0,
+        sl=95.0,
+        opened_ms=start,
+        entry_mark=100.0,
+        liquidation_price=81.0,
+        last_funding_ms=start,
+    )
+    store.commit()
+    now = start + 9 * HOUR_MS  # 08:00 的结算已发生
+    try:
+        runner._shadow_funding(now)
+        row = store.list_shadow_positions("C1")[0]
+    finally:
+        store.close()
+    price = float(market.hourly["AAAUSDT"].close[7])
+    expected = -(1 * 10.0 * price * 0.001 * 8)
+    assert recorded
+    assert sum(pnl for _ts, pnl in recorded) == pytest.approx(expected, rel=1e-12)
+    assert row["last_funding_ms"] == now
+
+
+def test_影子盘逐仓强平损失全部保证金(tmp_path: Path) -> None:
+    """D45：标记价格开盘越过强平价时按强平处理，损失入场名义 ÷ 杠杆。"""
+    store = Store(tmp_path / "state.db")
+    market = make_market(symbols=("AAAUSDT",), n=40)
+    runner = _shadow_runner(store, market)
+    recorded: list[float] = []
+    runner._add_realized = lambda ts, pnl: recorded.append(pnl)  # type: ignore[method-assign]
+    start = START_MS
+    for frame in (market.hourly["AAAUSDT"], market.mark["AAAUSDT"]):
+        frame.open[10] = 80.0
+        frame.high[10] = 80.2
+        frame.low[10] = 79.8
+        frame.close[10] = 80.0
+    store.upsert_shadow_position(
+        candidate="C1",
+        symbol="AAAUSDT",
+        side=1,
+        qty=10.0,
+        entry_price=100.0,
+        sl=95.0,
+        opened_ms=start,
+        entry_mark=100.0,
+        liquidation_price=81.0,
+        last_funding_ms=start,
+    )
+    store.commit()
+    now = start + 11 * HOUR_MS + 30_000
+    try:
+        runner._shadow_liquidations(now)
+        rows = store.list_shadow_positions("C1")
+    finally:
+        store.close()
+    assert rows == []
+    assert recorded == [pytest.approx(-10.0 * 100.0 / 5.0, rel=1e-12)]
+
+
+def test_影子盘下架断档超过24小时按惩罚强平(tmp_path: Path) -> None:
+    """D45：最后 K 线超过 24 小时按最后收盘价加惩罚强平并删除持仓。"""
+    store = Store(tmp_path / "state.db")
+    market = make_market(symbols=("AAAUSDT",), n=40)
+    short = make_bars("AAAUSDT", n=10)
+    market.hourly["AAAUSDT"] = short
+    market.mark["AAAUSDT"] = MarkBars(
+        symbol="AAAUSDT",
+        open_time=short.open_time,
+        open=short.open,
+        high=short.high,
+        low=short.low,
+        close=short.close,
+    )
+    runner = _shadow_runner(store, market)
+    recorded: list[float] = []
+    runner._add_realized = lambda ts, pnl: recorded.append(pnl)  # type: ignore[method-assign]
+    start = START_MS
+    store.upsert_shadow_position(
+        candidate="C1",
+        symbol="AAAUSDT",
+        side=1,
+        qty=10.0,
+        entry_price=100.0,
+        sl=95.0,
+        opened_ms=start,
+        entry_mark=100.0,
+        liquidation_price=81.0,
+        last_funding_ms=start,
+    )
+    store.commit()
+    now = start + 10 * HOUR_MS + 25 * HOUR_MS  # 最后一根是 09:00，断档 26 小时
+    try:
+        runner._shadow_gaps(now)
+        rows = store.list_shadow_positions("C1")
+    finally:
+        store.close()
+    assert rows == []
+    assert recorded
+    assert recorded[0] < 0.0
+
+
+class _VanishedClient:
+    """交易所侧仓位已消失的伪客户端：可返回条件单状态与成交明细。"""
+
+    def __init__(self, *, triggered: bool, trades: list[Any] | None = None) -> None:
+        self._triggered = triggered
+        self._trades = trades
+
+    async def position_risk(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        return []
+
+    async def get_algo_order(self, symbol: str, client_algo_id: str) -> dict[str, Any]:
+        status = "TRIGGERED" if self._triggered else "CANCELLED"
+        return {"clientAlgoId": client_algo_id, "algoStatus": status}
+
+    async def user_trades(self, symbol: str, **kwargs: Any) -> list[Any]:
+        if self._trades is None:
+            return [
+                SimpleNamespace(realized_pnl=-21.0, commission=0.5),
+                SimpleNamespace(realized_pnl=0.0, commission=0.5),
+            ]
+        return self._trades
+
+
+def test_仓位消失且条件单已触发时登记止损出场(tmp_path: Path) -> None:
+    """D51：仓位消失、条件单已触发时用交易所成交明细登记 R7 止损出场。"""
+    store = Store(tmp_path / "state.db")
+    runner = _runner(store, client=_VanishedClient(triggered=True))
+    exits: list[dict[str, Any]] = []
+    runner._risk = SimpleNamespace(record_exit=lambda **kwargs: exits.append(kwargs))  # type: ignore[assignment]
+    realized: list[float] = []
+    runner._add_realized = lambda ts, pnl: realized.append(pnl)  # type: ignore[method-assign]
+    store.sync_strategy_positions(
+        candidate="C1",
+        rows=[
+            {
+                "symbol": "AAAUSDT",
+                "qty": 2.0,
+                "entry_price": 100.0,
+                "sl": 0.03,
+                "client_algo_id": "stp-1",
+            }
+        ],
+    )
+    store.commit()
+    try:
+        asyncio.run(runner._classify_missing_positions(START_MS + 10 * HOUR_MS))
+    finally:
+        store.close()
+    assert exits and exits[0]["hit_stop_type"] is True
+    assert exits[0]["net_pnl"] == pytest.approx(-22.0, rel=1e-12)
+    assert realized == [pytest.approx(-22.0, rel=1e-12)]
+
+
+def test_仓位消失但成交明细查不到时不登记止损出场(tmp_path: Path) -> None:
+    """D51：查不到成交明细时不得用估算值冒充已实现盈亏（红线 8、12）。"""
+    store = Store(tmp_path / "state.db")
+    runner = _runner(store, client=_VanishedClient(triggered=True, trades=[]))
+    exits: list[dict[str, Any]] = []
+    runner._risk = SimpleNamespace(record_exit=lambda **kwargs: exits.append(kwargs))  # type: ignore[assignment]
+    store.sync_strategy_positions(
+        candidate="C1",
+        rows=[
+            {
+                "symbol": "AAAUSDT",
+                "qty": 2.0,
+                "entry_price": 100.0,
+                "sl": 0.03,
+                "client_algo_id": "stp-1",
+            }
+        ],
+    )
+    store.commit()
+    try:
+        asyncio.run(runner._classify_missing_positions(START_MS + 10 * HOUR_MS))
+    finally:
+        store.close()
+    assert exits == []
+
+
+def test_止损单方向不符时按先新后旧重挂(tmp_path: Path) -> None:
+    """D45 复核项：陈旧或反向的条件单不得当成“已有止损”（红线 7）。"""
+    store = Store(tmp_path / "state.db")
+    runner = _runner(store, client=_StubbornClient(), stops=_RecordingStops())
+    calls: list[dict[str, Any]] = []
+
+    async def fake_sync(symbol: str, **kwargs: Any) -> str:
+        calls.append({"symbol": symbol, **kwargs})
+        return "stp-new"
+
+    runner._sync_symbol_stop = fake_sync  # type: ignore[method-assign]
+    mark = float(make_market(symbols=("AAAUSDT",), n=40).mark["AAAUSDT"].close[9])
+    try:
+        asyncio.run(
+            runner._verify_stop(
+                "AAAUSDT",
+                2.0,
+                {"side": "BUY", "quantity": 1.0, "triggerPrice": mark * 1.1},
+                sl=0.03,
+                now_ms=START_MS + 10 * HOUR_MS,
+            )
+        )
+    finally:
+        store.close()
+    assert calls and calls[0]["sl"] == pytest.approx(0.03)
+
+
+def _async_positions(qtys: dict[str, float], entries: dict[str, float]) -> Any:
+    async def _call() -> tuple[dict[str, float], dict[str, float]]:
+        return qtys, entries
+
+    return _call
+
+
+def _async_value(value: float) -> Any:
+    async def _call(*args: Any, **kwargs: Any) -> float:
+        return value
+
+    return _call
+
+
+def _async_ignore() -> Any:
+    async def _call(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    return _call
+
+
+def test_实盘调仓把已持仓盯市名义交给组合层(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D44：实盘 / 影子盘调仓与研究中心一致，传 held 与盯市的 held_notional。"""
+    import trade.live.runner as runner_module
+
+    store = Store(tmp_path / "state.db")
+    market = make_market(symbols=("AAAUSDT",), n=40)
+    runner = _shadow_runner(store, market)
+    runner._portfolio_cfg = make_research_config().portfolio
+    runner._strategy = SimpleNamespace(  # type: ignore[assignment]
+        decide=lambda view, held: SimpleNamespace(targets=(), exposure="directional"),
+        rebalance_hours=8,
+    )
+    captured: dict[str, Any] = {}
+
+    def spy(decision: Any, **kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return [], SimpleNamespace(
+            dropped=0,
+            attempted=0,
+            dropped_min_notional=0,
+            neutral_one_side=False,
+            kept_symbols=set(),
+        )
+
+    monkeypatch.setattr(runner_module, "plan_positions", spy)
+    runner._risk = SimpleNamespace(  # type: ignore[assignment]
+        on_equity=lambda **kwargs: False,
+        open_blocked_reason=lambda ts: None,
+    )
+    runner._save_risk_state = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    runner._positions_async = _async_positions({"AAAUSDT": 10.0}, {"AAAUSDT": 100.0})  # type: ignore[method-assign]
+    runner._equity = _async_value(1000.0)  # type: ignore[method-assign]
+    runner._available_margin = _async_value(950.0)  # type: ignore[method-assign]
+    runner._execute_intents = _async_value([])  # type: ignore[method-assign]
+    runner._sync_positions = _async_ignore()  # type: ignore[method-assign]
+    runner._write_scan = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    runner._notify = _async_ignore()  # type: ignore[method-assign]
+    try:
+        asyncio.run(runner._rebalance(START_MS + 10 * HOUR_MS))
+    finally:
+        store.close()
+    assert captured["held"] == {"AAAUSDT": 1}
+    assert captured["held_notional"]["AAAUSDT"] == pytest.approx(1000.0, rel=1e-12)

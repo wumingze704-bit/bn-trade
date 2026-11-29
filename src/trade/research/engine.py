@@ -434,7 +434,8 @@ class Engine:
             value = position.qty * price
             net += position.side * value
             gross += abs(value)
-            margin += position.notional / leverage
+            # 总保证金 = 总名义 ÷ 杠杆，总名义取盯市值（docs/13 §3 第 6 条）
+            margin += abs(value) / leverage
         if len(self.positions) > self.portfolio_cfg.max_positions:
             breaches.append("max_positions")
         if gross > self.portfolio_cfg.total_notional_cap * equity:

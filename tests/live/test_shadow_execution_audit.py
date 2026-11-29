@@ -64,8 +64,11 @@ def _assert_runner(store: Store, market: MarketData) -> Runner:
     runner._feed = SimpleNamespace(hourly=market.hourly, market=lambda: market)  # type: ignore[attr-defined]
     runner._exec_cfg = _exec_cfg()
     runner._fee_taker = 0.0005
+    runner._sizing = _sizing()
     runner._blocked_until = {}
     runner._mark_fallback = 0
+    runner._algo_ids = {}
+    runner._engine_closed = set()
     runner._risk = SimpleNamespace(record_exit=lambda **kwargs: None)  # type: ignore[assignment]
     runner._add_realized = lambda *args, **kwargs: None  # type: ignore[assignment]
     runner._alert = _async_noop  # type: ignore[assignment]
@@ -245,7 +248,9 @@ def test_影子盘成交价与研究引擎逐值一致(tmp_path: Path) -> None:
     captured: list[Fill] = []
     runner._pending_shadow = [(TradeIntent("AAAUSDT", qty, False), "", 0.03, notional)]
     runner._pending_shadow_hour = start // HOUR_MS
-    runner._apply_shadow_fill = lambda intent, fill, stop, ts_ms: captured.append(fill)  # type: ignore[method-assign]
+    runner._apply_shadow_fill = lambda intent, fill, stop, ts_ms, entry_mark=0.0: captured.append(
+        fill
+    )  # type: ignore[method-assign]
     try:
         asyncio_run(runner._settle_shadow(start // HOUR_MS + 1))
     finally:

@@ -203,6 +203,9 @@ CREATE TABLE IF NOT EXISTS shadow_positions (
     sl REAL NOT NULL,
     opened_ms INTEGER NOT NULL,
     updated_ms INTEGER NOT NULL,
+    entry_mark REAL NOT NULL DEFAULT 0,
+    liquidation_price REAL NOT NULL DEFAULT 0,
+    last_funding_ms INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (candidate, symbol)
 );
 CREATE TABLE IF NOT EXISTS strategy_positions (
@@ -212,6 +215,7 @@ CREATE TABLE IF NOT EXISTS strategy_positions (
     entry_price REAL NOT NULL,
     sl REAL,
     updated_ms INTEGER NOT NULL,
+    client_algo_id TEXT,
     PRIMARY KEY (candidate, symbol)
 );
 CREATE TABLE IF NOT EXISTS equity_baseline (
@@ -228,6 +232,18 @@ def _now_ms() -> int:
     return int(time() * 1000)
 
 
+# 旧状态库的加列迁移（`CREATE TABLE IF NOT EXISTS` 不会给已存在的表加列，docs/07 §10）。
+# 键为表名，值为 {列名: 列定义}；只加列，不删列、不改现有列的类型。
+_COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
+    "shadow_positions": {
+        "entry_mark": "REAL NOT NULL DEFAULT 0",
+        "liquidation_price": "REAL NOT NULL DEFAULT 0",
+        "last_funding_ms": "INTEGER NOT NULL DEFAULT 0",
+    },
+    "strategy_positions": {"client_algo_id": "TEXT"},
+}
+
+
 class Store:
     """实盘状态库读写封装（07 §6.1）。
 
@@ -242,7 +258,16 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
         self._conn.executescript(_ENGINE_SCHEMA)
+        self._migrate_columns()
         self._conn.commit()
+
+    def _migrate_columns(self) -> None:
+        """给已存在的旧表补上新增列（幂等；只加列，docs/07 §10）。"""
+        for table, columns in _COLUMN_MIGRATIONS.items():
+            existing = {str(row["name"]) for row in self._query(f"PRAGMA table_info({table})")}
+            for column, ddl in columns.items():
+                if column not in existing:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def close(self) -> None:
         """关闭数据库连接。"""
@@ -728,18 +753,58 @@ class Store:
         entry_price: float,
         sl: float,
         opened_ms: int,
+        entry_mark: float = 0.0,
+        liquidation_price: float = 0.0,
+        last_funding_ms: int = 0,
     ) -> None:
-        """写入或更新影子盘虚拟持仓。"""
+        """写入或更新影子盘虚拟持仓（含逐仓强平价与资金费结算进度）。
+
+        Args:
+            candidate: 候选 ID。
+            symbol: 交易对。
+            side: +1 多 / -1 空。
+            qty: 数量（正数）。
+            entry_price: 成交价。
+            sl: 止损价（不是止损距离）。
+            opened_ms: 开仓时刻，毫秒。
+            entry_mark: 入场时的标记价格（逐仓强平基准，docs/13 §4）。
+            liquidation_price: 逐仓强平价；0 表示未记录（旧记录）。
+            last_funding_ms: 已结算到的资金费时刻（毫秒）。
+        """
         self._execute(
             """
             INSERT INTO shadow_positions
-                (candidate, symbol, side, qty, entry_price, sl, opened_ms, updated_ms)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (candidate, symbol, side, qty, entry_price, sl, opened_ms, updated_ms,
+                 entry_mark, liquidation_price, last_funding_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(candidate, symbol) DO UPDATE SET
                 side=excluded.side, qty=excluded.qty, entry_price=excluded.entry_price,
-                sl=excluded.sl, updated_ms=excluded.updated_ms
+                sl=excluded.sl, updated_ms=excluded.updated_ms,
+                entry_mark=excluded.entry_mark,
+                liquidation_price=excluded.liquidation_price,
+                last_funding_ms=excluded.last_funding_ms
             """,
-            (candidate, symbol, side, qty, entry_price, sl, opened_ms, _now_ms()),
+            (
+                candidate,
+                symbol,
+                side,
+                qty,
+                entry_price,
+                sl,
+                opened_ms,
+                _now_ms(),
+                entry_mark,
+                liquidation_price,
+                last_funding_ms,
+            ),
+        )
+
+    def set_shadow_funding_ms(self, *, candidate: str, symbol: str, last_funding_ms: int) -> None:
+        """记录影子盘仓位已结算到的资金费时刻（毫秒）。"""
+        self._execute(
+            "UPDATE shadow_positions SET last_funding_ms = ?, updated_ms = ? "
+            "WHERE candidate = ? AND symbol = ?",
+            (last_funding_ms, _now_ms(), candidate, symbol),
         )
 
     def delete_shadow_position(self, *, candidate: str, symbol: str) -> None:
@@ -764,21 +829,24 @@ class Store:
 
         Args:
             candidate: 候选 ID。
-            rows: 每项含 symbol、qty（带方向）、entry_price、sl（可选）。
+            rows: 每项含 symbol、qty（带方向）、entry_price、sl（可选）、
+                client_algo_id（该持仓的止损条件单 ID，可选）。
         """
         self._execute("DELETE FROM strategy_positions WHERE candidate = ?", (candidate,))
         now = _now_ms()
         for row in rows:
+            algo_id = row.get("client_algo_id")
             self._execute(
                 "INSERT INTO strategy_positions "
-                "(candidate, symbol, qty, entry_price, sl, updated_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "(candidate, symbol, qty, entry_price, sl, client_algo_id, updated_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     candidate,
                     str(row["symbol"]),
                     float(row["qty"]),
                     float(row["entry_price"]),
                     float(row.get("sl") or 0.0),
+                    str(algo_id) if algo_id else None,
                     now,
                 ),
             )

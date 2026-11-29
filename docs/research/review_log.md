@@ -1063,3 +1063,40 @@ KeyError: 'YFIIUSDT'
 - D51：见上表。
 - 观察项（未登记为缺陷）：`engine._book_state` 的保证金用“入场名义 ÷ 杠杆”，`docs/13` §3 第 6 条写“总名义 ÷ 杠杆”（盯市名义）；两者只在价格大幅上涨时不同，且只影响 `cap_breaches["margin"]` 这个诊断计数，实际开仓上限仍按盯市名义校验。
 
+
+## 2026-11-29 12:05 UTC 收尾：D44 / D45 / D51 关闭与作废结果清理
+
+- 触发：使用者要求“剩余的解决，按你推荐的来，并将已作废、需要重新跑的研究成果删除”。
+- 复核对象（修复前）：`HEAD = 9c5308e`；`src/trade/live/{runner,store}.py`、`src/trade/research/engine.py`、`tests/live/`、`tests/research/`、`docs/07`、`docs/13`、`docs/research/ledger.yaml`。
+- 未改风险包络数值；未读取任何未使用最终检验窗口；未访问币安；未启动 shadow / paper / live；未终止服务器上运行中的 R4。
+
+| 编号 | 状态 | 违反的条款 | 证据（修复前） | 处理与复现测试 |
+| :--- | :--- | :--- | :--- | :--- |
+| D44 | CLOSED | 红线 4、`docs/13` §3（上限按“已持仓 + 新建”） | `runner.py:681-692` 调 `plan_positions` 未传 `held` / `held_notional`，全部目标当新仓重算 | 新增 `_held_notional`（按决策时刻已收盘价重估，取不到抛错），调仓传 `held` + 盯市名义 + `sizing_mode`。测试：`test_实盘调仓把已持仓盯市名义交给组合层` |
+| D45 | CLOSED | `docs/07` §7、`docs/13` §4（影子盘按研究口径执行） | 影子盘未计资金费、未做逐仓强平 / 下架断档强平、未记录决策盘口 | 新增 `_shadow_funding` / `_shadow_liquidations` / `_shadow_gaps` / `_close_shadow_forced`、`_decision_books`（写 `rebalance_log.detail.book`）；`shadow_positions` 增 `entry_mark` / `liquidation_price` / `last_funding_ms` 并幂等补列。测试：`test_影子盘资金费按已收盘价格与方向结算`、`test_影子盘逐仓强平损失全部保证金`、`test_影子盘下架断档超过24小时按惩罚强平` |
+| D51 | CLOSED | `docs/07` §9（R7 连续止损暂停保留） | 只有影子盘登记离场，paper / live 无止损出场识别 | `strategy_positions` 增 `client_algo_id`；巡检先 `_classify_missing_positions`：条件单状态含 `TRIGGER` 且能查到 `userTrades` 时，以 `realizedPnl − commission` 登记 `record_exit(hit_stop_type=True)`，查询失败 / 无成交记录只写事件不估算。测试：`test_仓位消失且条件单已触发时登记止损出场`、`test_仓位消失但成交明细查不到时不登记止损出场` |
+| — | 顺带修正 | `docs/13` §3 第 6 条（总保证金 = 总名义 ÷ 杠杆） | `engine.py:437` 用入场名义计保证金诊断 | 改用盯市名义。测试：`test_保证金上限计数按盯市名义` |
+| — | 顺带补强 | `docs/07` §8（陈旧 / 反向条件单不得当成已有止损） | `_reconcile_stops` 只判“是否存在条件单” | 新增 `_verify_stop`：核对方向、数量、触发价安全侧；字段缺失写事件并告警，不一致时按“先挂新、确认后撤旧”替换。测试：`test_止损单方向不符时按先新后旧重挂` |
+
+- 测试改动说明（红线 11）：未修改、未删除、未跳过任何既有断言。只做两处机械适配——`tests/live/test_shadow_execution_audit.py` 的 `_assert_runner` 补 `_sizing` / `_algo_ids` / `_engine_closed` 与 `_apply_shadow_fill` 回调多一个可选参数；`tests/live/test_runner_alignment.py` 的回调同样补一个带默认值的参数。
+- 质量命令（本地 Windows，Python 3.11.9）：`ruff format --check .` = 399 files already formatted；`ruff check .` = All checks passed；两组 `mypy` 通过（56 / 8 files）；`pytest -q tests/research tests/strategies tests/live` = 359 passed / 2 skipped；`pytest -q` = 1 failed / 968 passed / 3 skipped（唯一失败为本机无 CUDA 的既有 `test_pinned_cpu_placement`）。
+- 修复提交：`59ab83c`（`src/trade/live/{runner,store}.py`、`src/trade/research/engine.py`、`tests/live/`、`tests/research/`、`docs/07`、`docs/research/{review_log,progress_research,decisions,ledger}`）。
+
+### 作废结果清理（红线 13 清单）
+
+- 服务器 `~/trade/artifacts`（2026-11-29 10:12 UTC 盘点；用脚本逐项打印后 `rm -rf` 清单内路径）：
+  - `reports/X0` 4 文件 / 506,490 B；`reports/X1` 8 / 1,166,799；`reports/X2` 6 / 996,003；`reports/X3` 6 / 904,199；`reports/X4` 6 / 1,162,197；
+  - `reports/R1` 26 / 8,051,309；`reports/R2` 14 / 4,036,347；`reports/R3` 18 / 3,692,104；
+  - `reports/smoke` 14 / 28,515。
+  - 合计 **102 个文件、20,543,963 字节**。
+- 本地 `artifacts/reports`：`R1_grid_local.json` 34,066 B、`R2_grid_local.json` 24,063 B（合计 2 文件 / 58,129 B）。
+- **未删除**（并在总账 `void_after_audit` 中说明）：`reports/EXPERIMENTS.log`（试验登记，删除会改变 `trials_used` 与 Deflated Sharpe 的试验基数）、`reports/_void_*`（研究重置前的作废历史）、各轮 `.log`（运行证据）、`reports/R4`（服务器上仍以 `HEAD = 227221a` 运行，删除会破坏在跑任务；其结果属旧口径，需重跑）、`docs/research/rounds/*.md` 与总账的各轮 `result`（判定证据链）。
+- 总账新增 `void_after_audit`：X0~X4、R3、R1、R2 的判定作废、需用新代码重跑；R4 属旧口径；`trials_used` 保持 72（试验已消耗，不重复登记）。
+
+### 仍保留的残余风险（未自行决定）
+
+- 调仓之间的盯市漂移不强制减仓（上轮实测 3.01 倍、≤0.5%、456 小时），需不需要加“每日按盯市强制减仓”属风控口径。
+- paper / live 的 `_close_symbol` 主动平仓路径不写成交明细，其已实现盈亏仍不进入当日 `risk_state.realized_pnl`（本轮未扩大改动范围）。
+- `_verify_stop` 依赖 `openAlgoOrders` 返回 `side` / `quantity` / `triggerPrice` 三个字段，字段名只在 `docs/09` §3.2 的实测路径上确认过，尚未在真实账户验证。
+- R4 需在新代码上重跑；服务器上正在运行的实例仍是旧代码。
+

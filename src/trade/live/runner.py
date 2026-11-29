@@ -14,8 +14,9 @@ from __future__ import annotations
 import asyncio
 import importlib
 import os
+import statistics
 import zlib
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,8 +41,8 @@ from trade.live.stops import StopManager, stop_trigger_price
 from trade.live.store import Store
 from trade.live.targets import TradeIntent, held_directions, net_exposure, plan_delta
 from trade.research.config import ExecutionConfig, PortfolioConfig
-from trade.research.data import HOUR_MS
-from trade.research.interface import Strategy
+from trade.research.data import DAY_MS, HOUR_MS
+from trade.research.interface import Strategy, Target
 from trade.research.portfolio import half_spread_for, plan_positions
 from trade.research.view import View
 from trade.strategies.registry import build_strategy
@@ -49,6 +50,10 @@ from trade.strategies.registry import build_strategy
 _MS_PER_MINUTE = 60_000
 _BP = 1e-4
 _VERSION = "p5-1"
+# 影子盘下架 / 断档强平的触发阈值（docs/13 §4：超过 24 小时）
+_GAP_HOURS = 24
+# 资金费缺失的估算窗口（docs/13 §1：过去 7 天）
+_FUNDING_FALLBACK_DAYS = 7
 
 # 实盘 / 测试网 / 影子盘的停机方式固定 strict（docs/07 §6）；reset 只用于研究与最终检验。
 LIVE_HALT_MODE = HALT_STRICT
@@ -278,6 +283,10 @@ class Runner:
         self._last_report_day: str | None = None
         self._equity_baseline: float | None = None
         self._mark_fallback = 0
+        # symbol → 该持仓的止损条件单 clientAlgoId（仓位消失后判断是否止损出场，docs/07 §9）
+        self._algo_ids: dict[str, str] = {}
+        # 本小时由本引擎主动平掉的币：区分“自己平的”与“交易所止损成交的”（R7 计数）
+        self._engine_closed: set[str] = set()
 
     async def run(self, stop_event: asyncio.Event | None = None) -> None:
         """启动并进入主循环。
@@ -530,18 +539,34 @@ class Runner:
         )
 
     async def _sync_positions(self, sl_map: Mapping[str, float] | None = None) -> None:
-        """把实际持仓写入策略持仓快照（重启对账与专用账户检查的依据）。"""
+        """把实际持仓写入策略持仓快照（重启对账与止损核对的依据）。
+
+        每个持仓的止损条件单 ID 也一并保存：仓位消失后据此判断是不是止损出场
+        （docs/07 §9 R7 连续止损暂停）。
+        """
         qtys, entries = await self._positions_async()
         sls = dict(sl_map or {})
-        rows = [
-            {
-                "symbol": symbol,
-                "qty": qty,
-                "entry_price": entries.get(symbol, 0.0),
-                "sl": sls.get(symbol, 0.0),
-            }
-            for symbol, qty in qtys.items()
-        ]
+        stored = {
+            str(row["symbol"]): row
+            for row in self._store.list_strategy_positions(self.candidate.candidate_id)
+        }
+        rows = []
+        for symbol, qty in qtys.items():
+            previous = stored.get(symbol) or {}
+            algo_id = self._algo_ids.get(symbol) or previous.get("client_algo_id")
+            sl = sls.get(symbol) or float(previous.get("sl") or 0.0)
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "qty": qty,
+                    "entry_price": entries.get(symbol, 0.0),
+                    "sl": sl,
+                    "client_algo_id": algo_id,
+                }
+            )
+        for symbol in list(self._algo_ids):
+            if symbol not in qtys:
+                del self._algo_ids[symbol]
         self._store.sync_strategy_positions(candidate=self.candidate.candidate_id, rows=rows)
         self._store.commit()
 
@@ -584,6 +609,123 @@ class Runner:
             if not orders:
                 await self._alert(f"{symbol} 持仓缺少交易所止损，立即平仓（红线 7）")
                 await self._close_symbol(symbol, qty, now_ms, reason="止损缺失")
+                continue
+            await self._verify_stop(
+                symbol,
+                qty,
+                orders[0],
+                sl=float(stored[symbol].get("sl") or 0.0),
+                now_ms=now_ms,
+            )
+        self._store.commit()
+
+    async def _verify_stop(
+        self,
+        symbol: str,
+        qty: float,
+        order: Mapping[str, Any],
+        *,
+        sl: float,
+        now_ms: int,
+    ) -> None:
+        """核对交易所侧止损单的方向、数量与触发价（docs/07 §8）。
+
+        陈旧或反向的条件单不能被当成“已有止损”。字段缺失时写事件并告警，不把
+        “字段没返回”当成“止损有效”；不一致时按“先挂新、确认后再撤旧”替换（红线 7）。
+
+        Args:
+            symbol: 交易对。
+            qty: 当前持仓数量（带方向）。
+            order: `openAlgoOrders` 返回的单张条件单。
+            sl: 状态库记录的止损距离（0 表示缺失）。
+            now_ms: 当前 UTC 毫秒时间。
+        """
+        expected_side = "SELL" if qty > 0 else "BUY"
+        problems: list[str] = []
+        side = str(order.get("side") or "").upper()
+        if side != expected_side:
+            problems.append(f"方向 {side or '缺失'} ≠ {expected_side}")
+        order_qty = order.get("quantity")
+        if order_qty is None:
+            problems.append("数量缺失")
+        elif float(order_qty) + 1e-9 < abs(qty):
+            problems.append(f"数量 {float(order_qty)} < 持仓 {abs(qty)}")
+        trigger = order.get("triggerPrice")
+        mark = View(self._feed.market(), now_ms).mark_close(symbol)
+        if trigger is None:
+            problems.append("触发价缺失")
+        elif mark is not None:
+            value = float(trigger)
+            if (qty > 0 and value >= float(mark)) or (qty < 0 and value <= float(mark)):
+                problems.append(f"触发价 {value} 不在持仓方向的安全侧（标记价 {mark}）")
+        if not problems:
+            return
+        await self._alert(f"{symbol} 交易所侧止损单异常：{'；'.join(problems)}，重挂止损")
+        self._store.insert_event(
+            level="error",
+            event=f"{symbol} 止损单异常：{'；'.join(problems)}",
+            symbol=symbol,
+            detail={"candidate": self.candidate.candidate_id},
+        )
+        if sl <= 0.0:
+            await self._alert(f"{symbol} 状态库缺少止损距离，无法重挂止损，保留现有条件单")
+            self._store.commit()
+            return
+        await self._sync_symbol_stop(
+            symbol,
+            sl=sl,
+            minute=self._minute_label(now_ms),
+            seq=0,
+            open_hour_ms=(now_ms // HOUR_MS) * HOUR_MS,
+        )
+        self._store.commit()
+
+    async def _classify_missing_positions(self, now_ms: int) -> None:
+        """仓位从交易所消失时判断是否止损出场，并登记 R7（docs/07 §9）。
+
+        只处理状态库里仍记录、且带止损条件单 ID 的仓位；已实现盈亏取交易所
+        `userTrades` 的 `realizedPnl - commission`。查询失败或没有成交记录时写事件并跳过，
+        不用估算值冒充（红线 8、12）。调仓差额成交由 `_persist_report` 记账，此处跳过。
+        """
+        if self._client is None:
+            return
+        stored = self._store.list_strategy_positions(self.candidate.candidate_id)
+        if not stored:
+            return
+        qtys, _entries = await self._positions_async()
+        for row in stored:
+            symbol = str(row["symbol"])
+            if symbol in qtys or symbol in self._engine_closed:
+                continue
+            algo_id = row.get("client_algo_id")
+            triggered = False
+            if algo_id:
+                try:
+                    data = await self._client.get_algo_order(symbol, str(algo_id))
+                except Exception as error:  # noqa: BLE001 - 查询失败不猜结论
+                    await self._alert(f"{symbol} 条件单状态查询失败，未登记止损出场：{error}")
+                    continue
+                status = str(data.get("algoStatus") or data.get("status") or "").upper()
+                triggered = "TRIGGER" in status
+            try:
+                trades = await self._client.user_trades(
+                    symbol, start_time=int(row["updated_ms"]), end_time=now_ms, limit=1000
+                )
+            except Exception as error:  # noqa: BLE001 - 查询失败不猜结论
+                await self._alert(f"{symbol} 成交明细查询失败，未登记止损出场：{error}")
+                continue
+            if not trades:
+                await self._alert(f"{symbol} 仓位消失但无成交记录，未登记止损出场")
+                continue
+            net = float(sum(trade.realized_pnl - trade.commission for trade in trades))
+            self._risk.record_exit(ts_ms=now_ms, net_pnl=net, hit_stop_type=triggered)
+            self._add_realized(now_ms, net)
+            self._store.insert_event(
+                level="warn",
+                event=f"{symbol} 交易所侧离场（{'止损' if triggered else '非止损'}）",
+                symbol=symbol,
+                detail={"realized": net, "triggered": triggered},
+            )
         self._store.commit()
 
     async def _maybe_heartbeat(self, now_ms: int) -> None:
@@ -674,12 +816,15 @@ class Runner:
         available_margin = await self._available_margin(equity)
         # 权益已按 min(启动余额, live_capital_cap) + 启动以来盈亏计算（docs/07 §5）
         base_equity = equity
-
+        held = held_directions(qtys)
+        # 已持仓按决策时刻已收盘价重估名义，与研究组合层同一口径（docs/13 §3，D44）
+        held_book = self._held_notional(view, qtys)
         blocked = {
             symbol: until for symbol, until in self._blocked_until.items() if until > hour_start
         }
+        decision = self._strategy.decide(view, held)
         planned, _stats = plan_positions(
-            self._strategy.decide(view, held_directions(qtys)),
+            decision,
             view=view,
             equity=base_equity,
             available_margin=available_margin,
@@ -688,7 +833,11 @@ class Runner:
             portfolio_cfg=self._portfolio_cfg,
             fee_taker=self._fee_taker,
             blocked=blocked,
+            held=held,
+            held_notional=held_book,
+            sizing_mode=str(sizing.sizing_mode),
         )
+        books = await self._decision_books(decision.targets)
         step_sizes = {symbol: self._rules_for(symbol).step_size for symbol in self._feed.rules()}
         targets: dict[str, float] = {}
         for position in planned:
@@ -730,6 +879,7 @@ class Runner:
                     for item in intents
                 ],
                 "blocked": blocked_reason,
+                "book": books,
             },
         )
         self._store.insert_equity_snapshot(
@@ -786,6 +936,48 @@ class Runner:
             reason=reason,
         )
         self._store.commit()
+
+    def _held_notional(self, view: View, qtys: Mapping[str, float]) -> dict[str, float]:
+        """已持仓按决策时刻已收盘价重估的名义价值（docs/13 §3，D44）。
+
+        Args:
+            view: 决策时刻视角（只用已收盘数据）。
+            qtys: 当前持仓（symbol → 带方向数量）。
+
+        Returns:
+            symbol → 名义绝对值（USDT）。
+
+        Raises:
+            RunnerError: 某个持仓缺少已收盘价格（红线 12：不得用入场名义或 0 顶替）。
+        """
+        book: dict[str, float] = {}
+        for symbol, qty in qtys.items():
+            price = view.close(symbol)
+            if price is None or price <= 0.0:
+                raise RunnerError(f"{symbol} 缺少已收盘价格，无法按盯市名义计入组合上限（红线 12）")
+            book[symbol] = abs(float(qty)) * float(price)
+        return book
+
+    async def _decision_books(self, targets: Sequence[Target]) -> dict[str, dict[str, float | str]]:
+        """记录影子盘决策时刻的盘口（docs/07 §7）。
+
+        Args:
+            targets: 策略给出的目标。
+
+        Returns:
+            symbol → {`bid`, `ask`} 或 {`error`}；paper / live 返回空字典（执行器自带盘口检查）。
+        """
+        if self.mode != "shadow":
+            return {}
+        books: dict[str, dict[str, float | str]] = {}
+        for symbol in sorted({target.symbol for target in targets}):
+            try:
+                bid, ask = await self._feed.book(symbol)
+            except FeedError as error:
+                books[symbol] = {"error": str(error)}
+                continue
+            books[symbol] = {"bid": bid, "ask": ask}
+        return books
 
     async def _available_margin(self, equity: float) -> float:
         """可用保证金：paper / live 取账户，shadow 按权益 × 杠杆。"""
@@ -920,6 +1112,9 @@ class Runner:
             position_side = -side
             realized = (report.avg_price - entry_price) * report.filled_qty * position_side
             self._add_realized(report.fills[0].ts_ms, realized)
+        if intent.reduce_only:
+            # 本引擎自己的减仓/平仓成交已在这里记账，避免交易所侧离场再算一次（docs/07 §9）
+            self._engine_closed.add(intent.symbol)
         for fill in report.fills:
             self._store.insert_fill(
                 exchange_trade_id=self._trade_id(fill.client_id),
@@ -946,14 +1141,17 @@ class Runner:
         minute: str,
         seq: int,
         open_hour_ms: int,
-    ) -> None:
+    ) -> str | None:
         """按实际持仓与止损距离挂新止损、替换旧止损；无持仓则撤掉止损。
 
         触发价以开仓时刻（决策整点前一根已收盘）的标记价格为基准，
         与研究框架 `mark_1h` 口径一致（docs/13 §4）；缺标记价格时退回成交价并告警。
+
+        Returns:
+            新止损的 `clientAlgoId`；无持仓或已平仓时返回 None。
         """
         if self._client is None or self._stops is None:
-            return
+            return None
         qty = 0.0
         entry = 0.0
         for item in await self._client.position_risk(symbol):
@@ -963,10 +1161,11 @@ class Runner:
                 entry = float(item.get("entryPrice", 0.0))
         if abs(qty) <= 1e-9:
             await self._stops.cancel_symbol(symbol)
-            return
+            self._algo_ids.pop(symbol, None)
+            return None
         if sl is None or entry <= 0.0:
             await self._close_symbol(symbol, qty, self._now_ms(), reason="缺少止损参数")
-            return
+            return None
         rules = self._rules_for(symbol)
         reference = View(self._feed.market(), open_hour_ms).mark_close(symbol)
         if reference is None or reference <= 0.0:
@@ -979,7 +1178,7 @@ class Runner:
         existing = await self._client.algo_open_orders(symbol)
         old_id = str(existing[0].get("clientAlgoId")) if existing else None
         try:
-            await self._stops.ensure(
+            algo_id = await self._stops.ensure(
                 symbol=symbol,
                 side=1 if qty > 0 else -1,
                 qty=abs(qty),
@@ -992,6 +1191,9 @@ class Runner:
         except Exception as error:  # noqa: BLE001 - 红线 7：止损无法确认（含交易所异常）立即平仓
             await self._alert(f"{symbol} 止损挂出失败，立即平仓：{error}")
             await self._close_symbol(symbol, qty, self._now_ms(), reason="止损挂出失败")
+            return None
+        self._algo_ids[symbol] = algo_id
+        return algo_id
 
     async def _close_symbol(self, symbol: str, qty: float, now_ms: int, *, reason: str) -> None:
         """市价平掉某币全部持仓（reduceOnly），确认清零后才撤止损（红线 7）。
@@ -1075,7 +1277,8 @@ class Runner:
                 impact_y=self._exec_cfg.impact_y,
             )
             stop_price = 0.0
-            if not intent.reduce_only and stop_distance > 0.0:
+            entry_mark = 0.0
+            if not intent.reduce_only:
                 # 影子盘持仓保存止损价（不是止损距离），与研究引擎同一基准：
                 # 决策时刻已收盘的标记价格 × (1 − side × sl)（docs/13 §4）
                 reference = view.mark_close(intent.symbol)
@@ -1083,8 +1286,10 @@ class Runner:
                     previous = bars.last_index_before(open_time)
                     reference = float(bars.close[previous]) if previous >= 0 else open_price
                     self._mark_fallback += 1
-                side = 1 if intent.qty > 0 else -1
-                stop_price = reference * (1.0 - side * stop_distance)
+                entry_mark = reference
+                if stop_distance > 0.0:
+                    side = 1 if intent.qty > 0 else -1
+                    stop_price = reference * (1.0 - side * stop_distance)
             fill = executor.fill(
                 intent,
                 open_price=open_price,
@@ -1093,7 +1298,7 @@ class Runner:
                 ts_ms=open_time,
                 client_id=f"sdw-{alias_for(intent.symbol)}-{self._minute_label(open_time)}",
             )
-            self._apply_shadow_fill(intent, fill, stop_price, open_time)
+            self._apply_shadow_fill(intent, fill, stop_price, open_time, entry_mark)
         self._pending_shadow = []
         self._pending_shadow_hour = None
         self._store.commit()
@@ -1105,9 +1310,17 @@ class Runner:
         return top_volume_symbols(view, view.universe_symbols(), self._exec_cfg.half_spread_top_n)
 
     def _apply_shadow_fill(
-        self, intent: TradeIntent, fill: Any, stop_price: float, ts_ms: int
+        self, intent: TradeIntent, fill: Any, stop_price: float, ts_ms: int, entry_mark: float = 0.0
     ) -> None:
-        """更新影子盘虚拟持仓与已实现盈亏（`stop_price` 是止损价，不是止损距离）。"""
+        """更新影子盘虚拟持仓与已实现盈亏（`stop_price` 是止损价，不是止损距离）。
+
+        Args:
+            intent: 待成交差额。
+            fill: 影子盘虚拟成交。
+            stop_price: 止损价（0 表示无，例如平仓意图）。
+            ts_ms: 成交时刻（毫秒）。
+            entry_mark: 入场时的标记价格，用于逐仓强平价（docs/13 §4）。
+        """
         candidate = self.candidate.candidate_id
         rows = {str(row["symbol"]): row for row in self._store.list_shadow_positions(candidate)}
         row = rows.get(intent.symbol)
@@ -1132,22 +1345,31 @@ class Runner:
                     entry_price=entry,
                     sl=float(row["sl"]),
                     opened_ms=int(row["opened_ms"]),
+                    entry_mark=float(row.get("entry_mark") or 0.0),
+                    liquidation_price=float(row.get("liquidation_price") or 0.0),
+                    last_funding_ms=int(row.get("last_funding_ms") or 0),
                 )
             self._risk.record_exit(ts_ms=ts_ms, net_pnl=realized, hit_stop_type=False)
             if realized:
                 self._add_realized(ts_ms, realized)
         else:
             side = 1 if intent.qty > 0 else -1
+            mark = entry_mark if entry_mark > 0.0 else fill.price
+            liquidation = self._liquidation_price(side=side, entry_mark=mark)
             if row is not None and int(row["side"]) == side:
                 opened = float(row["qty"])
                 entry = float(row["entry_price"])
                 qty = opened + fill.qty
                 entry = (entry * opened + fill.price * fill.qty) / qty
                 opened_ms = int(row["opened_ms"])
+                previous_mark = float(row.get("entry_mark") or mark)
+                previous_liquidation = float(row.get("liquidation_price") or 0.0)
             else:
                 qty = fill.qty
                 entry = fill.price
                 opened_ms = ts_ms
+                previous_mark = mark
+                previous_liquidation = liquidation
             self._store.upsert_shadow_position(
                 candidate=candidate,
                 symbol=intent.symbol,
@@ -1156,6 +1378,9 @@ class Runner:
                 entry_price=entry,
                 sl=stop_price,
                 opened_ms=opened_ms,
+                entry_mark=previous_mark,
+                liquidation_price=previous_liquidation or liquidation,
+                last_funding_ms=ts_ms,
             )
             # 开仓手续费计入已实现（影子盘权益 = 初始权益 + 累计已实现 + 未实现）
             realized = -fill.fee
@@ -1276,7 +1501,14 @@ class Runner:
         return float(self._exec_cfg.half_spread_other_bp + self._exec_cfg.slip_min_bp)
 
     async def _patrol(self, now_ms: int) -> None:
-        """非调仓整点巡检：敞口、下架、控制请求、止损齐全与影子盘止损触发。"""
+        """非调仓整点巡检：影子盘结算、敞口、下架、控制请求、止损齐全与止损 / 强平。"""
+        self._engine_closed.clear()
+        if self.mode == "shadow":
+            # 与研究执行口径一致：资金费 → 逐仓强平 → 止损 → 下架 / 断档（docs/13 §4）
+            self._shadow_funding(now_ms)
+            self._shadow_liquidations(now_ms)
+        else:
+            await self._classify_missing_positions(now_ms)
         qtys, entries = await self._positions_async()
         prices = self._prices()
         equity = await self._equity(qtys)
@@ -1324,6 +1556,7 @@ class Runner:
             self._store.commit()
         if self.mode == "shadow":
             self._shadow_stop_checks(now_ms)
+            self._shadow_gaps(now_ms)
         else:
             await self._reconcile_stops(now_ms)
         await self._sync_positions()
@@ -1336,6 +1569,249 @@ class Runner:
             available_margin=equity * float(self._sizing.leverage),
         )
         self._save_risk_state(now_ms, equity)
+        self._store.commit()
+
+    def _liquidation_price(self, *, side: int, entry_mark: float) -> float:
+        """逐仓强平价（与 `docs/13` §4、研究引擎同一公式）。"""
+        leverage = float(self._sizing.leverage)
+        buffer = 1.0 / leverage - self._sizing.maint_margin_rate
+        return entry_mark * (1.0 - side * buffer)
+
+    def _shadow_close_before(self, symbol: str, ts_ms: int) -> float | None:
+        """`ts_ms` 时刻已收盘的最后一根 1h 收盘价（红线 1）。"""
+        bars = self._feed.hourly.get(symbol)
+        if bars is None:
+            return None
+        index = bars.last_index_before(ts_ms)
+        if index < 0:
+            return None
+        return float(bars.close[index])
+
+    def _shadow_funding_estimate(self, symbol: str, series: Any, now_ms: int) -> float | None:
+        """资金费缺失时的每小时费率估计（docs/13 §1）：7 天均值 → U(R) 中位数。"""
+        lookback = _FUNDING_FALLBACK_DAYS * DAY_MS
+        if series is not None:
+            recent = series.mean_between(now_ms - lookback, now_ms)
+            if recent is not None:
+                self._store.insert_event(
+                    level="warn",
+                    event=f"{symbol} 资金费缺失：按过去 7 天均值估算",
+                    symbol=symbol,
+                    detail={"hourly_rate": float(recent)},
+                )
+                return float(recent)
+        market = self._feed.market()
+        values: list[float] = []
+        for other in sorted(market.universe.symbols_at(now_ms)):
+            other_series = market.funding_series(other)
+            if other_series is None:
+                continue
+            value = other_series.mean_between(now_ms - lookback, now_ms)
+            if value is not None:
+                values.append(float(value))
+        if not values:
+            self._store.insert_event(
+                level="error",
+                event=f"{symbol} 资金费缺失且 U(R) 无记录：本次不结算（不按 0 计）",
+                symbol=symbol,
+                detail={},
+            )
+            return None
+        median = float(statistics.median(values))
+        self._store.insert_event(
+            level="warn",
+            event=f"{symbol} 资金费缺失：按 U(R) 中位数估算",
+            symbol=symbol,
+            detail={"hourly_rate": median},
+        )
+        return median
+
+    def _shadow_funding(self, now_ms: int) -> None:
+        """按研究口径结算影子盘资金费（docs/13 §4、§1）：多头付正费率。"""
+        market = self._feed.market()
+        candidate = self.candidate.candidate_id
+        for row in self._store.list_shadow_positions(candidate):
+            symbol = str(row["symbol"])
+            side = int(row["side"])
+            qty = float(row["qty"])
+            last_ms = int(row.get("last_funding_ms") or row.get("opened_ms") or 0)
+            if qty <= 0.0 or last_ms >= now_ms:
+                continue
+            series = market.funding_series(symbol)
+            applied = False
+            if series is not None:
+                times, rates = series.settlements_between(last_ms, now_ms)
+                for calc_ms, rate in zip(times.tolist(), rates.tolist(), strict=True):
+                    price = self._shadow_close_before(symbol, int(calc_ms))
+                    if price is None or price <= 0.0:
+                        raise RunnerError(
+                            f"{symbol} 在 {int(calc_ms)} 结算资金费缺少已收盘价格（红线 12）"
+                        )
+                    self._add_realized(int(calc_ms), -(side * qty * price * float(rate)))
+                    applied = True
+                if not applied:
+                    last = series.last_calc_time(now_ms)
+                    gap_hours = None if last is None else (now_ms - last) / HOUR_MS
+                    if gap_hours is None or gap_hours > series.typical_gap_hours() * 1.5:
+                        rate = self._shadow_funding_estimate(symbol, series, now_ms)
+                        if rate is None:
+                            continue
+                        price = self._shadow_close_before(symbol, now_ms)
+                        if price is None or price <= 0.0:
+                            raise RunnerError(
+                                f"{symbol} 在 {now_ms} 结算资金费缺少已收盘价格（红线 12）"
+                            )
+                        self._add_realized(now_ms, -(side * qty * price * rate))
+            else:
+                rate = self._shadow_funding_estimate(symbol, None, now_ms)
+                if rate is None:
+                    continue
+                price = self._shadow_close_before(symbol, now_ms)
+                if price is None or price <= 0.0:
+                    raise RunnerError(f"{symbol} 在 {now_ms} 结算资金费缺少已收盘价格（红线 12）")
+                self._add_realized(now_ms, -(side * qty * price * rate))
+            self._store.set_shadow_funding_ms(
+                candidate=candidate, symbol=symbol, last_funding_ms=now_ms
+            )
+        self._store.commit()
+
+    def _shadow_liquidations(self, now_ms: int) -> None:
+        """影子盘逐仓强平（docs/13 §4）：标记价格开盘越过强平价时损失全部逐仓保证金。"""
+        hour_start = (now_ms // HOUR_MS) * HOUR_MS
+        market = self._feed.market()
+        candidate = self.candidate.candidate_id
+        for row in self._store.list_shadow_positions(candidate):
+            symbol = str(row["symbol"])
+            side = int(row["side"])
+            qty = float(row["qty"])
+            entry = float(row["entry_price"])
+            if qty <= 0.0:
+                continue
+            liquidation = float(row.get("liquidation_price") or 0.0)
+            if liquidation <= 0.0:
+                mark_entry = float(row.get("entry_mark") or 0.0) or entry
+                liquidation = self._liquidation_price(side=side, entry_mark=mark_entry)
+                self._store.upsert_shadow_position(
+                    candidate=candidate,
+                    symbol=symbol,
+                    side=side,
+                    qty=qty,
+                    entry_price=entry,
+                    sl=float(row["sl"]),
+                    opened_ms=int(row["opened_ms"]),
+                    entry_mark=mark_entry,
+                    liquidation_price=liquidation,
+                    last_funding_ms=int(row.get("last_funding_ms") or 0),
+                )
+                self._store.insert_event(
+                    level="warn",
+                    event=f"{symbol} 影子盘缺强平价：按入场价重算（旧记录迁移）",
+                    symbol=symbol,
+                    detail={"liquidation_price": liquidation},
+                )
+            bars = self._feed.hourly.get(symbol)
+            if bars is None:
+                continue
+            index = bars.last_index_before(hour_start)
+            if index < 0:
+                continue
+            bar_ts = int(bars.open_time[index])
+            mark = market.mark_bars(symbol)
+            mark_index = mark.bar_index(bar_ts) if mark is not None else None
+            if mark is not None and mark_index is not None:
+                mark_open = float(mark.open[mark_index])
+            else:
+                mark_open = float(bars.open[index])
+            if (side > 0 and mark_open > liquidation) or (side < 0 and mark_open < liquidation):
+                continue
+            self._close_shadow_forced(
+                symbol=symbol,
+                side=side,
+                qty=qty,
+                price=mark_open,
+                realized=-qty * entry / float(self._sizing.leverage),
+                ts_ms=now_ms,
+                reason="逐仓强平",
+            )
+        self._store.commit()
+
+    def _shadow_gaps(self, now_ms: int) -> None:
+        """影子盘下架 / 断档超过 24 小时强平（docs/13 §4）：最后收盘价 + 2×滑点 + 1% 惩罚。"""
+        candidate = self.candidate.candidate_id
+        for row in self._store.list_shadow_positions(candidate):
+            symbol = str(row["symbol"])
+            side = int(row["side"])
+            qty = float(row["qty"])
+            entry = float(row["entry_price"])
+            bars = self._feed.hourly.get(symbol)
+            if bars is None or bars.open_time.size == 0:
+                continue
+            index = bars.last_index_before(now_ms + 1)
+            if index < 0:
+                continue
+            last_ts = int(bars.open_time[index])
+            if now_ms - last_ts <= _GAP_HOURS * HOUR_MS:
+                continue
+            price = float(bars.close[index])
+            view = View(self._feed.market(), last_ts)
+            slip = estimate_slip(
+                notional=qty * entry,
+                mean_hourly_volume=view.mean_quote_volume(symbol, self._exec_cfg.impact_vol_hours)
+                or 0.0,
+                hourly_vol=view.hourly_vol(symbol, self._exec_cfg.impact_vol_hours) or 0.0,
+                slip_min_bp=self._exec_cfg.slip_min_bp,
+                impact_y=self._exec_cfg.impact_y,
+            )
+            exit_price = price * (
+                1.0 - side * (slip * self._exec_cfg.stop_slip_mult + self._exec_cfg.delist_penalty)
+            )
+            realized = (exit_price - entry) * qty * side - qty * exit_price * self._fee_taker
+            self._close_shadow_forced(
+                symbol=symbol,
+                side=side,
+                qty=qty,
+                price=exit_price,
+                realized=realized,
+                ts_ms=now_ms,
+                reason="下架或断档超过 24 小时",
+            )
+        self._store.commit()
+
+    def _close_shadow_forced(
+        self,
+        *,
+        symbol: str,
+        side: int,
+        qty: float,
+        price: float,
+        realized: float,
+        ts_ms: int,
+        reason: str,
+    ) -> None:
+        """影子盘强制离场：删虚拟持仓、记成交与已实现盈亏、登记 R7、写事件。"""
+        candidate = self.candidate.candidate_id
+        client_id = f"sdw-{alias_for(symbol)}-{self._minute_label(ts_ms)}"
+        fee = 0.0 if reason == "逐仓强平" else qty * price * self._fee_taker
+        self._store.delete_shadow_position(candidate=candidate, symbol=symbol)
+        self._add_realized(ts_ms, realized)
+        self._risk.record_exit(ts_ms=ts_ms, net_pnl=realized, hit_stop_type=True)
+        self._store.insert_fill(
+            exchange_trade_id=self._trade_id(f"{client_id}-{reason}"),
+            client_id=client_id,
+            symbol=symbol,
+            price=price,
+            qty=qty,
+            fee=fee,
+            fee_asset="USDT",
+            realized_pnl=realized,
+            ts_ms=ts_ms,
+        )
+        self._store.insert_event(
+            level="error",
+            event=f"{symbol} 影子盘离场：{reason}",
+            symbol=symbol,
+            detail={"side": side, "qty": qty, "price": price, "realized": realized},
+        )
         self._store.commit()
 
     def _shadow_stop_checks(self, now_ms: int) -> None:

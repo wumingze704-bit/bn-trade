@@ -236,6 +236,17 @@
 - 最小规模运行：在东京服务器临时 worktree `/tmp/audit2`（`HEAD = 6a357ac`）+ 临时总账（`research_start = 2025-07-01`，窗口 2026-05-01 ~ 2026-07-31）+ `configs/strategies/round_R4.yaml`（中性 `xs_reversal_ls`）跑通两种仓位模式：fixed_risk 信号口径交易 525 / 应开仓 457 / 夏普 −2.797，执行口径 487 / 462 / 丢弃 25 / 夏普 −2.911；vol_target 信号口径 511 / 456 / 丢弃 4 / β 0.022 / alpha −0.006，执行口径 369 / 492 / 丢弃 155 / 夏普 −2.516。输出 `/tmp/audit2/artifacts/reports/smoke/20261129T1002*Z.json`、`20261129T100603Z.json`（服务器临时目录，未提交）；未改动 `~/trade` 工作树与运行中的 R4 进程。
 - 对既有判定的影响：`code_hash` 变化使 `artifacts/reports/*/groups/` 缓存失效；D53 只改变中性持仓跨 UTC 日 00:00 的减仓路径。X0~X4、R3、R1、R2 与服务器上的 R4 均为旧代码产出，是否作废重跑由使用者决定（未重跑任何已判定轮次）。
 
+## 收尾（2026-11-29，D44 / D45 / D51 与作废结果清理）
+
+- D44 CLOSED：`runner._rebalance` 改为传 `held` 与盯市 `held_notional`（`_held_notional`，取不到价格抛错），实盘组合层与研究同一口径。
+- D45 CLOSED：影子盘补齐资金费结算、逐仓强平、下架 / 断档 24 小时强平，并把决策时刻盘口写进 `rebalance_log.detail_json.book`；`shadow_positions` 增 `entry_mark` / `liquidation_price` / `last_funding_ms`（旧库启动时幂等补列）。
+- D51 CLOSED：`strategy_positions` 增 `client_algo_id`；巡检用条件单状态 + `userTrades` 的 `realizedPnl − commission` 登记 R7 止损出场，查询失败只写事件不估算。
+- 顺带：`_book_state` 的保证金诊断改用盯市名义（`docs/13` §3 第 6 条）；`_reconcile_stops` 增加方向 / 数量 / 触发价核对（`_verify_stop`，不一致先挂新后撤旧）。
+- 作废结果清理（红线 13 清单）：服务器删除 `reports/{X0,X1,X2,X3,X4,R1,R2,R3}` 与 `reports/smoke` 共 102 个文件 / 20,543,963 字节；本地删除 `artifacts/reports/{R1_grid_local,R2_grid_local}.json` 共 2 个文件 / 58,129 字节。保留 `EXPERIMENTS.log`、`_void_*`、各轮 `.log`、运行中的 `reports/R4`、`docs/research/rounds/*.md`。
+- 总账新增 `void_after_audit`：X0~X4、R3、R1、R2 判定作废需重跑，R4 属旧口径；`trials_used` 仍为 72。
+- 质量命令：`ruff format --check .` 399 files；`ruff check .` 通过；两组 mypy 通过；`pytest -q tests/research tests/strategies tests/live` = 359 passed / 2 skipped。
+- 下一步（未执行，需使用者决定）：用新代码重跑 X0~X4、R3、R1、R2 与 R4（含停掉旧代码的 R4 实例），以及是否补“每日按盯市强制减仓”。
+
 - 结果（信号口径 10,000 USDT）：选中参数随折为 L3/K5（前两折）与 L3/K3（后三折），拼接曲线年化夏普
   **+0.1522**、净 **+4.31%**、复合月化 +0.0783%、最大回撤 37.60%、最长水下 1,083 天、最差月 −18.32%、
   最差单周 −7.33%；交易 1,926 笔、换手 410.0、成本 2,050.13（成本/毛收益 1.476）、资金费 **−1,010.55**

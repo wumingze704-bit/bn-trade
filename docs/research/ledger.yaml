@@ -1,5 +1,6 @@
 global_trial_budget: 400
 trials_used: 72
+void_after_audit: "D38~D53 代码变更（9c5308e 起）后，X0~X4、R3、R1、R2 的判定由旧代码产出、已作废；R4 仍在服务器以 HEAD=227221a 运行，其结果也属旧口径。trials_used 不变（试验已消耗，不重复登记）。以上轮次需用新代码重跑后才能重新判定；结果文件已按 2026-11-29 清单删除（见 progress_research.md）。"
 void_history: {trials: 153, rounds: "R1~R10 首次运行", log: "artifacts/reports/_void_20261127T120139Z/EXPERIMENTS.log", reason: "D1~D16 口径缺陷，研究重置时作废"}
 research_start: "2021-02-01"
 research_end: "2026-07-31"
