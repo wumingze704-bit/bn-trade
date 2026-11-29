@@ -1,5 +1,21 @@
 # 研究循环进度（1 号自动研究循环）
 
+## 2026-11-29 06:48 UTC / 14:48 中国时间：评审修复 D29~D36（研究框架口径）
+
+- 本次不是轮次执行，是按使用者要求做的评审修复：组合上限纳入已持仓、模式 B 缩放纳入已持仓、资金费结算价不用未来价格、
+  模式 A 止损亏损率用平方根冲击、中性目标只有一侧时平掉另一侧、补选档指标（实现年化波动与 1 年回撤概率）、
+  X0 基准曲线校验哈希、单笔期望 bootstrap 用 7 天块。缺陷编号 D29~D36，均已在 `review_log.md` 记 CLOSED 并附复现测试
+  （新增 `tests/research/test_held_caps.py`，13 项）；修复提交 `da22f17`。
+- 质量命令：`ruff format --check .`、`ruff check .`、两组 `mypy` 通过；`pytest -q` = `1 failed, 927 passed, 3 skipped`
+  （唯一失败为本机无 CUDA 的既有 `tests/models/test_dataset.py::test_pinned_cpu_placement`，未改测试）。
+- 对研究流程的影响：`code_hash` 覆盖 `src/trade/research/**`，`artifacts/reports/*/groups/` 的缓存全部失效；
+  X0~X4、R3、R1、R2 的判定受口径影响（0 号第五部分第 5 条 c 款），重跑会把同一批网格再登记一次试验，**是否作废重跑由使用者决定**。
+- 服务器上的 R4：2026-11-29 06:01 UTC 启动，运行的是 `HEAD = 227221a`（修复前代码）。其结果属旧口径，
+  不能与新代码的结果混用；本文件下方“当前状态”记录的 R4 数字在同步新代码后需要重跑才能进入 `rounds/R4.md` 的判定。
+- 下一步（等使用者决定后）：同步新代码到服务器（bundle → `git checkout --detach <新提交>`）并按顺序继续 R4/R5；
+  若决定作废已跑轮次，按 0 号第五部分第 5 条 c 款先记作废再重跑。
+
+
 ## 当前状态（2026-11-29 06:10 UTC / 14:10 中国时间）：R2 判定 failed，启动 R4
 
 - R2（`funding_carry_ls`，中性，12 组）已在服务器 `HEAD = 4ac8cd0` 上跑完并判定 `failed`

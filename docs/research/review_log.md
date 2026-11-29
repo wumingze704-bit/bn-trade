@@ -868,3 +868,63 @@ KeyError: 'YFIIUSDT'
 - 未发现新缺陷，`review_log.md` 无 OPEN 项。结论：**前置复核通过**，按第四部分第 8 条 a 款执行 1 号
   （写 R2 判定后启动 R4）。
 
+
+## 2026-11-29 06:48 UTC 评审缺陷登记与修复：D29~D36（研究框架口径）
+
+- 触发：使用者要求按评审结论修改。范围限于研究框架与指标（`src/trade/research/`、`tests/research/`、`docs/13`）；
+  当前 `candidates` 为空，没有冻结文件被改动；未修改任何既有测试的断言。
+- 复核对象与最新提交哈希（修复前）：`src/trade/research/` `eb08136`、`tests/research/` `eb08136`、
+  `configs/research.yaml` 与 `configs/sizing_research.yaml` `227221a`、`docs/13-研究框架.md` `eb08136`。
+- 复核方法：读代码与 `docs/13` 规格逐条对照；`ruff format --check .`、`ruff check .`、两组 `mypy`、`pytest -q`；
+  另用最小复现脚本核对组合层（`tests/research/helpers.py` 造 20 个币）。
+
+| 编号 | 状态 | 违反的条款 | 现象 | 影响 |
+| :--- | :--- | :--- | :--- | :--- |
+| D29 | CLOSED | `docs/13` §3 第 3、5、6 条与 `docs/00` §2（总名义 3 倍、净敞口 1.5 倍、保证金 0.95、持仓数 10，红线 5） | `plan_positions` 的上限只对本次新建仓位计算：`_valid_candidates` 把已同向持仓的目标跳过，`_truncate_alternating` 只截新建，`_apply_caps` 只统计 `planned`；引擎再把新仓加在已持仓之上。最小复现：已持仓 10 个（1.5 倍权益）+ 10 个新目标 → 20 个持仓、总名义 4.50 倍权益 | 所有轮次的组合可能越过使用者设定的风险包络；缓冲区的方向（R1/R4/R6~R10，`buffer_k = 2K`）最容易触发 |
+| D30 | CLOSED | `docs/13` §3 第 2 条（整体缩放使事前组合年化波动 = `target_vol`） | `_vol_target_positions` 只用新仓集合求缩放系数，已持仓不参与协方差 | 换进 1 个币时该币按“自己就是整个组合”定名义（示例 0.21 倍权益 vs 满仓组合 0.047 倍），实现波动远高于 `target_vol`；X0~X4、R11、R12 与 R1~R10 的 B 组全部受影响 |
+| D31 | CLOSED | 红线 1（t 时刻只用已收盘数据）与 `docs/13` §4 | `_apply_funding` 在计算 t 时刻已知权益之前扣资金费，结算价取 `_price_at(symbol, ts)` = `open_time == ts` 那根的收盘价（= t+1h 才产生的价格） | 仓位规模与 R5~R8 判定用到 1 小时未来价格；与实盘按标记价格结算的口径也不一致 |
+| D32 | CLOSED | `docs/13` §3 第 1 条（止损亏损率里的滑点按 §4 的平方根冲击） | `_fixed_risk_positions` 的止损亏损率固定用 `slip_min_bp`（1bp） | 成交额小的币仓位偏大，单笔风险超过 `risk_per_trade` 预算 |
+| D33 | CLOSED | `docs/13` §3 第 4 条（任一侧没有可成交目标时把另一侧按目标为空平掉） | 只有 `_apply_caps` 在新建仓位一侧为空时返回空列表，已持仓的同侧目标仍在 `keep` 里；策略目标只有一侧时也不触发 | 中性策略会留下单边敞口，直到次日 00:00 的 β 检查才纠正 |
+| D34 | CLOSED | `docs/13` §7 选档条件 b、d 款 | `metrics.summarize` 与 `pipeline._block_metrics` 都没有实现年化波动与“1 年回撤 ≥ 80% 概率”字段 | 冻结时无法用运行输出评估选档条件，必须临时代码现算（无测试、无口径保证） |
+| D35 | CLOSED | `docs/13` §7 第 11 条（同一口径比较） | `_x0_reference_daily` 直接 `json.loads` 组结果，不比对三个哈希（正常路径 `load_group` 会比对） | 代码或数据变化后 X1~X4、R11 会拿旧口径的 X0 曲线当基准，l 款失真 |
+| D36 | CLOSED | 1 号第五部分 B 第 15 条 m 款（所有 bootstrap 都用 7 天移动块） | `metrics.bootstrap_trade_bp` 逐日独立重抽，不接收块长 | 单笔净期望的置信区间低估相关性（只影响诊断字段 `trade_bp`，不参与判定） |
+
+处理方式（每个缺陷先写复现测试，修复前失败、修复后通过；新增 `tests/research/test_held_caps.py`）：
+
+- D29：`plan_positions` 增加 `held_notional`（已持仓入场名义）；上限按“已持仓 + 新建”合计校验（净敞口、总名义、保证金），
+  持仓数按 `max_positions − 已持仓数` 分配名额；已持仓自身越过上限时本次不开新仓（`held_at_cap` / `held_net_over_cap`）。
+  另加 `RunResult.cap_breaches`：每小时按收盘盯市统计持仓数、总名义、保证金、净敞口的越界小时数并写入报告。
+  复现测试：`test_已持仓占用最大持仓名额`、`test_总名义与保证金上限包含已持仓`、`test_已持仓已占满上限时不再开新仓`、
+  `test_组合上限越界按小时计数`。
+- D30：模式 B 的缩放系数改为按“已持仓（入场名义 ÷ 权益）+ 新建”的合计组合解一元二次方程取正根；
+  已持仓单独达到 `target_vol` 时本次不开新仓（`held_exceeds_target`）；已持仓缺日线数据不计入并计 `held_vol_missing`。
+  复现测试：`test_模式B的缩放系数包含已持仓`、`test_已持仓已超过目标波动时本次不开新仓`。
+- D31：新增 `_price_known_at`，资金费结算价改取结算时刻已收盘的价格（`open_time < ts` 的最后一根，缺失时用已收盘标记价格）。
+  复现测试：`test_资金费结算价不用决策时刻之后的价格`（第 8 根翻倍的 K 线上，资金费必须按第 7 根收盘价计）。
+- D32：止损亏损率先用最小滑点估一次名义，再用该名义的平方根冲击重算亏损率。
+  复现测试：`test_模式A止损亏损率用平方根冲击`。
+- D33：`_apply_caps` 与 `_drop_unexecutable` 在“可成交目标只有一侧”时置 `neutral_one_side`；引擎在策略目标只有一侧时
+  也置同一标志，并把现存仓位全部按目标为空平掉。复现测试：`test_中性策略一侧无可成交目标时平掉另一侧`。
+- D34：`metrics.annualized_vol` 与 `metrics.drawdown_probability`（7 天移动块、`bootstrap` 的 iters/seed、365 天路径、阈值 80%）；
+  `summarize` 与 `_block_metrics` 输出 `annualized_vol`、`drawdown_prob_80_1y`（可执行口径的四个档位各有一份）。
+  复现测试：`test_选档指标含实现波动与一年回撤概率`、`test_指标块输出实现波动与一年回撤概率`。
+- D35：`_x0_reference_daily` 改为 `compute_hashes` + `load_group`，哈希不一致时抛 `ValueError` 并要求重跑 X0。
+  复现测试：`test_X0基准曲线哈希不一致时报错`。
+- D36：`bootstrap_trade_bp` 增加 `block_days`，改为按日期排序的 7 天移动块；`summarize` 传入 `bootstrap.block_days`。
+  复现测试：`test_单笔期望的bootstrap用7天移动块`（与手写同算法逐值一致）。
+- 文档：`docs/13` §3（上限按已持仓 + 新建、模式 B 缩放含已持仓、模式 A 滑点取冲击估计、中性目标只有一侧时平掉另一侧）、
+  §4（资金费结算价）、§7（实现年化波动、1 年回撤概率、`held_vol_missing`、`cap_breaches`、`trade_bp` 用同一块长、X0 哈希一致）。
+
+质量命令（本地 Windows，Python 3.11.9）：
+`ruff format --check .` = 395 files already formatted；`ruff check .` = All checks passed；
+`mypy --strict src/trade/common src/trade/backtest src/trade/live` = 56 files 通过；
+`mypy src/trade/dashboard` = 8 files 通过；
+`pytest -q` = `1 failed, 927 passed, 3 skipped`（唯一失败为本机无 CUDA 的既有
+`tests/models/test_dataset.py::test_pinned_cpu_placement`，未修改任何测试）；
+`pytest -q tests/research tests/strategies` = 130 passed（含新增 13 项）。
+
+后续影响（需要使用者决定，已记入 `decisions.md`）：`code_hash` 覆盖 `src/trade/research/**`，本次修改使
+`artifacts/reports/*/groups/` 的缓存全部失效；按 0 号调度第五部分第 5 条 c 款，X0~X4、R3、R1、R2 的判定受影响，
+重跑会把同一批网格再登记一次试验；R4 在服务器上以 `HEAD = 227221a`（旧代码）运行，其结果属旧口径。
+- 修复提交：`da22f17`（研究框架代码、`tests/research/test_held_caps.py` 与 `docs/13` 的同一个提交）。
+
