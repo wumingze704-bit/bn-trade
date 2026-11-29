@@ -1,11 +1,11 @@
 global_trial_budget: 400
-trials_used: 84
-void_after_audit: "D38~D53 代码变更（9c5308e 起）后，X0~X4、R3、R1、R2 的判定由旧代码产出、已作废；R4 已于 2026-11-29 10:12 UTC 用 HEAD=227221a 跑完（12 次 tuning + 4 次 exec 已登记），结果文件同样删除、需重跑。trials_used 不变（试验已消耗，不重复登记）。以上轮次需用新代码重跑后才能重新判定；结果文件已按 2026-11-29 清单删除（见 progress_research.md）；`docs/research/rounds/` 的 X0~X4、R1~R3 判定文档与 `docs/research/short_report.md` 也已用 `git rm` 删除（历史可恢复），各轮数字保留在本字段。 2026-11-29 按使用者决定把 X0~X4、R3、R1、R2 的状态改回 `pending`（`trials` 与 `trials_used = 84` 不变），重跑会继续累加试验（至多 168 次）；未启动任何运行。"
+trials_used: 86
+void_after_audit: "D38~D53 代码变更（9c5308e 起）后，X0~X4、R3、R1、R2 的判定由旧代码产出、已作废；R4 已于 2026-11-29 10:12 UTC 用 HEAD=227221a 跑完（12 次 tuning + 4 次 exec 已登记），结果文件同样删除、需重跑。trials_used 不变（试验已消耗，不重复登记）。以上轮次需用新代码重跑后才能重新判定；结果文件已按 2026-11-29 清单删除（见 progress_research.md）；`docs/research/rounds/` 的 X0~X4、R1~R3 判定文档与 `docs/research/short_report.md` 也已用 `git rm` 删除（历史可恢复），各轮数字保留在本字段。 2026-11-29 按使用者决定把 X0~X4、R3、R1、R2 的状态改回 `pending`（`trials` 与 `trials_used = 84` 不变），重跑会继续累加试验（至多 168 次）；未启动任何运行。 2026-11-29 12:54 UTC X0 已用新代码（服务器 HEAD=6b5e306）重跑并判定 `reported_fail`（见 `rounds/X0.md`）。"
 void_history: {trials: 153, rounds: "R1~R10 首次运行", log: "artifacts/reports/_void_20261127T120139Z/EXPERIMENTS.log", reason: "D1~D16 口径缺陷，研究重置时作废"}
 research_start: "2021-02-01"
 research_end: "2026-07-31"
 rounds:                           # 按列出的顺序执行：X 轨（纯做空，仅报告）→ R3 → R1、R2、R4、R5 → R6~R10 → R11、R12
-  - {id: X0, track: short_report, family: short_basket_baseline, status: pending, trials: 2, result: "【已作废·待重跑】信号口径夏普 0.1243、净 -10.50%、最大回撤 48.86%、5 折 2 折为正；delay1 0.4317 > base + 0.30；四档净收益均为负 → reported_fail"}
+  - {id: X0, track: short_report, family: short_basket_baseline, status: reported_fail, trials: 4, result: "重跑（HEAD=6b5e306，2026-11-29 12:54 UTC 结束）：选中 basket_n=20（5 折全部）；信号口径夏普 0.4435、净 +13.48%、复合月化 +0.235%、年化波动 6.87%、最大回撤 12.89%、最长水下 839 天、最差月 −4.08%、最差周 −3.24%、5 折 4 折为正；成本 49.71（占毛 4.36%）、资金费 +257.01、空头毛 +1,140.33、实现 β −0.0999、alpha 夏普 1.1760、bootstrap 90% [−0.0000585, +0.0002234]、DSR 0.0269（含 _void_ 153 条）；cost2x +12.63%、delay1 0.4540、shuffle 不适用；四档 500 USDT 夏普 0.3962/0.4378/0.4266/0.4543、净 +12.88%/+25.52%/+34.45%/+47.04%、丢弃 38.0%/3.3%/1.9%/1.6%，进取/激进/极限满足 i 款。a、c、d 不通过 → reported_fail（X 轨不修订、不冻结）"}
   - {id: X1, track: short_report, family: short_basket_btc_regime, status: pending, trials: 6, result: "【已作废·待重跑】信号口径夏普 -0.1244、净 -38.62%、最大回撤 59.29%、5 折 3 折为正；delay1 0.0387 通过；扣除 X0 超额夏普 -0.2368、四档净收益均为负 → reported_fail"}
   - {id: X2, track: short_report, family: short_crowded_pump, status: pending, trials: 4, result: "【已作废·待重跑】信号口径夏普 0.1522、净 +4.31%、最大回撤 37.60%、5 折 3 折为正；shuffle 20 种子全部低于 base、delay1 0.3292 通过；h、i 通过（标准/进取档）；cost2x -12.80%、扣除 X0 超额夏普 +0.0971 → reported_fail"}
   - {id: X3, track: short_report, family: short_premium_rich, status: pending, trials: 4, result: "【已作废·待重跑】信号口径夏普 -0.0525、净 -13.23%、最大回撤 36.10%、5 折 2 折为正；shuffle 20 种子最高 +0.3186 > base（g 款不通过）、delay1 通过；四档净收益均为负、扣除 X0 超额夏普 -0.1367 → reported_fail"}

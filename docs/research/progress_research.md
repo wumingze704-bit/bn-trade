@@ -1,6 +1,21 @@
 # 研究循环进度（1 号自动研究循环）
 
 
+## 当前状态（2026-11-29 14:20 UTC / 22:20 中国时间）：X0 已判定，继续 X1
+
+- X0（`short_basket_baseline`，只做空基准，模式 B，N ∈ {10, 20}）已用新代码（服务器 `HEAD = 6b5e306`）跑完：
+  2026-11-29 11:35:24 UTC 启动、12:54:13 UTC 结束，`artifacts/reports/X0/grid.json`（`generated_at` 12:32:26Z）。
+  选中 `basket_n = 20`（5 折全部）；信号口径夏普 0.4435、净 +13.48%、最大回撤 12.89%、5 折 4 折为正、
+  cost2x +12.63%、delay1 0.4540、shuffle 不适用、bootstrap 下限为负、DSR 0.0269；
+  四档 500 USDT 的进取 / 激进 / 极限满足 i 款。a、c、d 不通过 → **`reported_fail`**（X 轨不修订、不冻结），详见 `rounds/X0.md`。
+- 试验登记：`EXPERIMENTS.log` 累计 `kind=tuning = 86`、`kind=exec = 40`；`ledger.trials_used` 84 → 86，X0 `trials` 2 → 4。
+- 诊断要点（供 X1~X4 与 R11 比较）：无条件做空山寨篮子在研究期净 +13.48% 但夏普只有 0.44，收益集中在
+  2024-08 之后的下跌段；模式 B 的实现波动约为各档 target_vol 的 33%~37%（σ̂ 偏高，推断），
+  若冻结模式 B 候选，第九部分第 2 条 d 款会不满足。
+- 下一步：按 ledger 顺序启动 X1（`short_basket_btc_regime`，6 组 = M ∈ {50, 100, 200} × N ∈ {10, 20}，只用模式 B），
+  然后 X2、X3、X4，全部结束后写 `docs/research/short_report.md` 并按 1 号第十二部分第 5 条停一次。
+
+
 ## 当前状态（2026-11-29 11:38 UTC / 19:38 中国时间）：执行层审计完成，X0 已启动
 
 - 0 号调度第四部分判断：M1~M7 全部完成（`progress_migration.md`）、`RESET_DONE.md` 与 `SETUP_DONE.md` 均为“结论：DONE”、

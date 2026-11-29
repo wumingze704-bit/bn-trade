@@ -1178,6 +1178,29 @@ KeyError: 'YFIIUSDT'
 - 修复提交：见 `progress_research.md` 第二轮小节。
 
 
+## 2026-11-29 14:20 UTC 会话级一致性检查与 X0 判定前复核（0 号调度第四、五部分）
+
+- 会话前检查：当前目录是 git 仓库（origin = `https://github.com/wumingze704-bit/bn-trade.git`），分支 `develop`，
+  `git pull --rebase origin develop` → Already up to date（HEAD `1c2d9ec`）；`ssh tokyo` 可连通；服务器无 `trade-runner@*` 实例。
+- 前置标记：`SETUP_DONE.md` 与 `RESET_DONE.md` 第一行均为“结论：DONE”；`ledger.yaml` 有 `void_history`；
+  `progress_migration.md` 中 M1~M7 全部完成；`review_log.md` 无 OPEN 缺陷。
+- 会话级一致性（第五部分第 1 条）：`trials_used = 86` = Σ rounds[].trials
+  （X0 4 + X1 6 + X2 4 + X3 4 + X4 4 + R3 16 + R1 24 + R2 12 + R4 12 = 86）+ 冻结仓位选择的试验 0 = 86 **符合**；
+  服务器 `artifacts/reports/EXPERIMENTS.log` 解析 `kind=tuning = 86`、`kind=exec = 40`（逐轮 X0 4、X1 6、X2 4、X3 4、X4 4、R3 16、R1 24、R2 12、R4 12）**符合**。
+- 复核对象与最新提交哈希：`src/trade/research/`、`src/trade/strategies/`、`scripts/portfolio_backtest.py`、
+  `configs/research.yaml`、`configs/strategies/round_X0.yaml` 均为 `2c3afd9`（`git log -1 --format=%h -- <路径>`），
+  与 2026-11-29 11:38 UTC 复核相同 → 未变化，沿用该次的“B1~B15（含 a~n 款）符合、可信度测试 43 passed”结论。
+  服务器 `~/trade` 运行前 `git rev-parse HEAD` = `6b5e3061ae5161e1f2aaaa52b6a177b059b5a34c`（本地代码提交 `2c3afd9` 之后只有文档提交）**符合**。
+- X0（`rounds/X0.md`）数字与原始输出逐项核对：`artifacts/reports/X0/grid.json`（`generated_at` 2026-11-29T12:32:26Z；
+  `code_hash f405f885…`、`config_hash 32a9a2d2…`、`data_hash c847434d…`、`equity_basis {signal: 10000, exec: 500}`）：
+  `selected_params` 5 折全部 `basket_n = 20`、`selected_metrics` 的年化夏普 0.443538、净收益 1347.631、
+  最大回撤 0.128916、bootstrap 下限 −5.8528e−05、DSR 0.026949、成本 49.714、资金费 −257.013（成本为正记）、
+  空头毛 1140.332、丢弃 43 / 应开仓 2798、`checks` 九项与 `rounds/X0.md` 的判定表一致；`exec_tiers` 四档与
+  `fold_stats` 五折逐项一致；`dsr_sensitivity` 与主口径同值（X 轨主口径含 `_void_*`，`trial_sharpes_for` 对该轨两个口径都加旧记录）。
+  `_void_20261127T120139Z/EXPERIMENTS.log` 的 `kind=tuning` 153 条（与 `void_history.trials` 一致）**符合**。
+- 结论：**符合**；本次会话按 1 号继续执行 X1~X4（X0 判定 `reported_fail`）。
+
+
 ## 2026-11-29 11:38 UTC 执行 1 号之前的前置复核（对象：研究框架与 X0 网格）
 
 - 复核对象与提交哈希：`src/trade/research/`、`src/trade/strategies/`、`scripts/portfolio_backtest.py`、`configs/research.yaml`、`configs/strategies/round_X0.yaml` 均为 `6b5e306`（`git log -1 --format=%h -- <路径>`）；服务器 `~/trade` 运行前 `git rev-parse HEAD` = `6b5e3061ae5161e1f2aaaa52b6a177b059b5a34c`（bundle → fetch → `checkout -f --detach`，工作树无本地改动）。
