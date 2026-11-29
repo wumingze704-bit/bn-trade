@@ -8,10 +8,14 @@
 - 前置复核：`review_log.md` 2026-11-29 00:32 UTC（无新缺陷、无 OPEN 项；§8 全部通过，唯一失败为本机无 CUDA
   的既有测试）。
 - 下一轮 R2（`configs/strategies/round_R2.yaml`，12 组 = 6 组 `{lookback_days, top_k}` × `{A, B}`，
-  中性、8 小时调仓）。本轮启动信息见下一节；等进程结束后：读 `artifacts/reports/R2/grid.json` 与
-  `EXPERIMENTS.log`（预期新增 12 条 `kind=tuning` + 4 条 `kind=exec`）→ 按 1 号第七部分在 `rounds/R2.md`
-  写结果与判定 → `ledger` 的 R2 行改为 `failed` / `qualified` 并把 `trials_used` 加 12（60 → 72）→ 提交推送
-  → 按第八部分顺序继续 R4。
+  中性、8 小时调仓）：2026-11-29 00:33 UTC 在服务器启动，服务器 `HEAD = 4ac8cd0`（与本地一致），
+  tmux 会话 `R2`（启动脚本 `/tmp/start_r2.sh`，`nice -n 10`），日志 `artifacts/reports/R2.log`；
+  启动 2 分 29 秒时 CPU 97.6%、RSS 1.06 GB、可用内存 2.0 GB，运行正常。参照 R1（24 组约 6.7 小时）
+  预计 3~4 小时（约 2026-11-29 03:30~04:30 UTC 结束）。
+- 等 R2 进程结束后：读 `artifacts/reports/R2/grid.json` 与 `EXPERIMENTS.log`（预期新增 12 条 `kind=tuning` +
+  4 条 `kind=exec`）→ 按 1 号第七部分在 `rounds/R2.md` 写结果与判定 → `ledger` 的 R2 行改为 `failed` /
+  `qualified` 并把 `trials_used` 加 12（60 → 72）→ 提交推送 → 按第八部分顺序继续 R4。
+
 
 
 ## 当前状态（2026-11-28 14:50 UTC）：R1 第二次运行崩溃 → D28 修复并重启
