@@ -396,6 +396,7 @@ def summarize(
         "mark_fallback": result.mark_fallback,
         "neutral_skipped": result.neutral_skipped,
         "forced_liquidations": result.forced_liquidations,
+        "forced_loss": result.forced_loss,
         "net_exposure_mean": float(exposures.mean()) if exposures.size else 0.0,
         "net_exposure_abs_p95": float(np.quantile(np.abs(exposures), 0.95))
         if exposures.size

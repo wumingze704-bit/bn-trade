@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -141,6 +142,8 @@ class RunResult:
     neutral_skipped: int = 0
     liquidations: int = 0
     liquidation_loss: float = 0.0
+    # 下架 / 断档强平的次数与净损失（docs/13 §4：次数与损失单独统计）
+    forced_loss: float = 0.0
     # 组合上限越界的小时数（symbol → 次数）：max_positions / total_notional / margin /
     # net_exposure。用于事后核对风险包络是否被守住（docs/13 §3 第 5、6 条）。
     cap_breaches: dict[str, int] = field(default_factory=dict)
@@ -311,6 +314,7 @@ class Engine:
             neutral_skipped=self.neutral_skipped,
             liquidations=self.liquidations,
             liquidation_loss=self.liquidation_loss,
+            forced_loss=self.forced_loss,
             cap_breaches=dict(self.cap_breaches),
             cap_peak=dict(self.cap_peak),
             segments=labels,
@@ -352,6 +356,7 @@ class Engine:
         self.neutral_skipped = 0
         self.liquidations = 0
         self.liquidation_loss = 0.0
+        self.forced_loss = 0.0
         self.cost_total = 0.0
         self.funding_total = 0.0
         self.long_gross = 0.0
@@ -776,20 +781,7 @@ class Engine:
         if equity <= 0.0:
             return
         betas = symbol_betas(View(self.market, ts - HOUR_MS), set(self.positions), self.sizing_cfg)
-        long_beta = sum(
-            position.notional * betas[position.symbol]
-            for position in self.positions.values()
-            if position.side > 0
-        )
-        short_beta = sum(
-            position.notional * betas[position.symbol]
-            for position in self.positions.values()
-            if position.side < 0
-        )
-        exposure = (long_beta - short_beta) / equity
-        if abs(exposure) > self.sizing_cfg.beta_abs_max:
-            reduce_side = 1 if exposure > 0.0 else -1
-            self._shrink_side(ts, reduce_side, self.sizing_cfg.beta_abs_max / abs(exposure))
+        self._shrink_beta(ts, betas, equity)
         ratio_min, ratio_max = self.sizing_cfg.ls_ratio_range
         long_total = sum(p.notional for p in self.positions.values() if p.side > 0)
         short_total = sum(p.notional for p in self.positions.values() if p.side < 0)
@@ -801,6 +793,36 @@ class Engine:
             self._shrink_side(ts, 1, ratio_max / ratio)
         elif ratio < ratio_min:
             self._shrink_side(ts, -1, ratio / ratio_min)
+        # 名义比调整只缩一侧，可能再次把 β 推出上限：再按 β 缩一次（只缩不放）
+        self._shrink_beta(ts, betas, equity)
+
+    def _shrink_beta(self, ts: int, betas: Mapping[str, float], equity: float) -> None:
+        """把 β 较重的一侧缩到“另一侧 + 上限 × 权益”（docs/13 §3 第 4 条）。
+
+        缩放系数必须由目标名义反解：`(另一侧 β 名义 + 上限 × 权益) ÷ 较重侧 β 名义`。
+        不能直接用 `上限 ÷ 净敞口`，那会把敞口一次缩到反方向、放大另一侧的失衡。
+        """
+        long_beta = sum(
+            position.notional * betas[position.symbol]
+            for position in self.positions.values()
+            if position.side > 0
+        )
+        short_beta = sum(
+            position.notional * betas[position.symbol]
+            for position in self.positions.values()
+            if position.side < 0
+        )
+        exposure = (long_beta - short_beta) / equity
+        cap = self.sizing_cfg.beta_abs_max
+        if abs(exposure) <= cap:
+            return
+        reduce_side = 1 if exposure > 0.0 else -1
+        heavy = long_beta if reduce_side > 0 else short_beta
+        other = short_beta if reduce_side > 0 else long_beta
+        if heavy <= 0.0:
+            return
+        target = other + math.copysign(cap * equity, exposure)
+        self._shrink_side(ts, reduce_side, min(1.0, max(0.0, target / heavy)))
 
     def _shrink_side(self, ts: int, side: int, scale: float) -> None:
         """按比例缩小某一侧的现有仓位名义（只缩不放）。
@@ -878,7 +900,10 @@ class Engine:
             del self.positions[position.symbol]
 
     def _handle_gaps(self, ts: int) -> None:
-        """下架或断档超过 24 小时：按最后收盘价加 `stop_slip_mult` 倍滑点与 1% 惩罚强平。"""
+        """下架或断档超过 24 小时：按最后收盘价加 `stop_slip_mult` 倍滑点与 1% 惩罚强平。
+
+        次数与净损失都要单独统计（docs/13 §4）：本函数累加 `forced` 与 `forced_loss`。
+        """
         for position in list(self.positions.values()):
             bars = self.market.bars(position.symbol)
             last = bars.last_index_before(ts + 1)
@@ -891,6 +916,7 @@ class Engine:
             exit_price = price * (1.0 - position.side * (slip + self.exec_cfg.delist_penalty))
             self._close(position, ts, "delist", explicit_price=exit_price)
             self.forced += 1
+            self.forced_loss += self.trades[-1].net_pnl
 
     def _mark_at(self, ts: int) -> float:
         """盯市权益 = 现金 + 未实现盈亏；取不到价格时抛异常（红线 12）。"""

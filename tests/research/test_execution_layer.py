@@ -24,7 +24,12 @@ from trade.common.risk_rules import RiskLimits
 from trade.common.sizing import SizingConfig
 from trade.research.data import HOUR_MS, MarkBars, MarketData
 from trade.research.engine import Engine, Position, ScenarioOptions
-from trade.research.interface import EXPOSURE_DIRECTIONAL, Decision, Target
+from trade.research.interface import (
+    EXPOSURE_DIRECTIONAL,
+    EXPOSURE_NEUTRAL,
+    Decision,
+    Target,
+)
 from trade.research.portfolio import half_spread_for, plan_positions, top_volume_symbols
 from trade.research.view import View
 
@@ -576,6 +581,64 @@ def test_目标方向反转时同一根K线先平后开() -> None:
     assert closes[0].exit_ts == start + 8 * HOUR_MS
     entries = [trade.entry_ts for trade in result.trades]
     assert closes[0].exit_ts <= max(entries)
+
+
+def test_下架强平同时统计次数与损失() -> None:
+    """D52：下架 / 断档强平要“单独统计次数与损失”（docs/13 §4）。"""
+    market = make_market(n=200)
+    bars = make_bars("AAAUSDT", n=100)
+    market.hourly["AAAUSDT"] = bars
+    market.mark["AAAUSDT"] = _mark_from_bars("AAAUSDT", bars)
+    start = START_MS + 72 * HOUR_MS
+    result = _engine(market, AlwaysLong()).run(start, START_MS + 170 * HOUR_MS)
+    delisted = [trade for trade in result.trades if trade.reason == "delist"]
+    assert delisted
+    assert result.forced_liquidations == len(delisted)
+    assert result.forced_loss == pytest.approx(sum(trade.net_pnl for trade in delisted), rel=1e-12)
+    assert result.forced_loss < 0.0
+
+
+def test_每日中性调整把β缩到上限内而不是翻转方向() -> None:
+    """D53：每日 β 检查按“缩到上限”求解缩放系数，不得把偏多头缩成偏空头（docs/13 §3 第 4 条）。"""
+
+    class Neutral:
+        name = "test_neutral"
+        exposure = EXPOSURE_NEUTRAL
+        rebalance_hours = 24
+
+        def decide(self, view: View, held: Mapping[str, int]) -> Decision:
+            return Decision((), EXPOSURE_NEUTRAL)
+
+    market = make_market(n=200)
+    engine = _engine(market, AlwaysLong())
+    engine.strategy = Neutral()  # type: ignore[assignment]
+    engine.run_start_ms = START_MS
+    engine._reset_state(1000.0)
+    ts = START_MS + 50 * HOUR_MS
+    price = float(market.hourly["AAAUSDT"].close[49])
+    for symbol, side, qty in (("AAAUSDT", 1, 12.0), ("BBBUSDT", -1, 9.5)):
+        engine.positions[symbol] = Position(
+            symbol=symbol,
+            side=side,
+            qty=qty,
+            entry_price=price,
+            notional=qty * price,
+            sl=0.03,
+            stop_price=price * (1.0 - side * 0.03),
+            entry_ts=START_MS,
+            entry_fee=0.0,
+            entry_equity=1000.0,
+            entry_mark=price,
+            liquidation_price=price * (1.0 - side * 0.19),
+            margin=qty * price / 5.0,
+        )
+    engine._adjust_neutral_positions(ts)
+    long_notional = engine.positions["AAAUSDT"].notional
+    short_notional = engine.positions["BBBUSDT"].notional
+    exposure = (long_notional - short_notional) / 1000.0
+    assert abs(exposure) <= engine.sizing_cfg.beta_abs_max + 1e-9
+    # 只把 1.25 倍的偏多头缩到 1.05 倍：不得缩到 0.48 倍（旧口径会把敞口翻成 −0.47）
+    assert long_notional > 0.85 * 12.0 * price
 
 
 def test_路径结束按最后收盘价平仓且计入统计() -> None:

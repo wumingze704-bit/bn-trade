@@ -36,7 +36,7 @@ from trade.live.feed import FeedError, LiveFeed
 from trade.live.notifier.dispatcher import NotifierDispatcher
 from trade.live.orders import round_step_qty
 from trade.live.riskguard import RiskGuard
-from trade.live.stops import StopError, StopManager, stop_trigger_price
+from trade.live.stops import StopManager, stop_trigger_price
 from trade.live.store import Store
 from trade.live.targets import TradeIntent, held_directions, net_exposure, plan_delta
 from trade.research.config import ExecutionConfig, PortfolioConfig
@@ -645,16 +645,9 @@ class Runner:
         self._save_risk_state(now_ms, equity)
         control = self._store.get_control_flags(self.candidate.candidate_id)
         if flatten:
-            await self._alert(f"{self._risk.state.halt_reason} 触发，平掉全部持仓")
-            await self._execute_intents(self._close_intents(qtys), hour_start, now_ms, entries, {})
-            await self._sync_positions({})
-            self._store.set_engine_halt(
-                candidate=self.candidate.candidate_id,
-                mode=self.mode,
-                halted=True,
-                reason=self._risk.state.halt_reason,
+            await self._halt_and_flatten(
+                now_ms, qtys, entries, reason=str(self._risk.state.halt_reason or "R6/R8")
             )
-            self._store.commit()
             return
         if control["flatten_requested"]:
             await self._execute_intents(self._close_intents(qtys), hour_start, now_ms, entries, {})
@@ -756,6 +749,43 @@ class Runner:
                 "非金额摘要": "见看板调仓记录",
             },
         )
+
+    async def _halt_and_flatten(
+        self,
+        now_ms: int,
+        qtys: Mapping[str, float],
+        entries: Mapping[str, float],
+        *,
+        reason: str,
+    ) -> None:
+        """R6 / R8 触发：告警、平掉全部持仓并写停机标志（docs/07 §9）。
+
+        调仓整点与整点巡检都走这一条路径，避免回撤熔断要等到下一个调仓整点才发现。
+
+        Args:
+            now_ms: 当前 UTC 毫秒时间。
+            qtys: 当前持仓（symbol → 带方向数量）。
+            entries: 当前持仓入场价（paper / live 计算已实现盈亏用）。
+            reason: 停机规则（`R6` / `R8`）。
+        """
+        await self._alert(f"{reason} 触发，平掉全部持仓")
+        hour_start = (now_ms // HOUR_MS) * HOUR_MS
+        if self.mode == "shadow":
+            self._pending_shadow = [
+                (intent, self._minute_label(hour_start), 0.0, 0.0)
+                for intent in self._close_intents(qtys)
+            ]
+            self._pending_shadow_hour = now_ms // HOUR_MS
+        else:
+            await self._execute_intents(self._close_intents(qtys), hour_start, now_ms, entries, {})
+        await self._sync_positions({})
+        self._store.set_engine_halt(
+            candidate=self.candidate.candidate_id,
+            mode=self.mode,
+            halted=True,
+            reason=reason,
+        )
+        self._store.commit()
 
     async def _available_margin(self, equity: float) -> float:
         """可用保证金：paper / live 取账户，shadow 按权益 × 杠杆。"""
@@ -886,7 +916,9 @@ class Runner:
         side = 1 if intent.qty > 0 else -1
         realized = 0.0
         if intent.reduce_only and entry_price > 0.0:
-            realized = (report.avg_price - entry_price) * report.filled_qty * side
+            # reduceOnly 单的方向与持仓相反：持仓方向 = −下单方向（否则已实现盈亏符号相反）
+            position_side = -side
+            realized = (report.avg_price - entry_price) * report.filled_qty * position_side
             self._add_realized(report.fills[0].ts_ms, realized)
         for fill in report.fills:
             self._store.insert_fill(
@@ -957,12 +989,22 @@ class Runner:
                 seq=seq,
                 old_client_algo_id=old_id,
             )
-        except StopError as error:
+        except Exception as error:  # noqa: BLE001 - 红线 7：止损无法确认（含交易所异常）立即平仓
             await self._alert(f"{symbol} 止损挂出失败，立即平仓：{error}")
             await self._close_symbol(symbol, qty, self._now_ms(), reason="止损挂出失败")
 
     async def _close_symbol(self, symbol: str, qty: float, now_ms: int, *, reason: str) -> None:
-        """市价平掉某币全部持仓（reduceOnly）并撤掉止损。"""
+        """市价平掉某币全部持仓（reduceOnly），确认清零后才撤止损（红线 7）。
+
+        Args:
+            symbol: 交易对。
+            qty: 当前持仓数量（带方向）。
+            now_ms: 当前 UTC 毫秒时间。
+            reason: 平仓原因（写事件与告警）。
+
+        Raises:
+            RunnerError: 缺少交易规则（红线 12）。
+        """
         if self._client is None:
             return
         rules = self._rules_for(symbol)
@@ -975,6 +1017,19 @@ class Runner:
                 quantity=f"{quantity:.10f}".rstrip("0").rstrip("."),
                 reduceOnly="true",
             )
+        remaining, _ = await self._positions_async()
+        leftover = float(remaining.get(symbol, 0.0))
+        if abs(leftover) > 1e-9:
+            # 红线 7：平仓单可能只部分成交；确认清零之前不得撤条件单
+            await self._alert(f"{symbol} 平仓后仍有持仓 {leftover}，保留止损单（红线 7）")
+            self._store.insert_event(
+                level="error",
+                event=f"{symbol} 平仓未确认清零（{reason}）：保留止损单",
+                symbol=symbol,
+                detail={"candidate": self.candidate.candidate_id, "remaining": leftover},
+            )
+            self._store.commit()
+            return
         if self._stops is not None:
             await self._stops.cancel_symbol(symbol)
         self._store.insert_event(
@@ -1222,19 +1277,25 @@ class Runner:
 
     async def _patrol(self, now_ms: int) -> None:
         """非调仓整点巡检：敞口、下架、控制请求、止损齐全与影子盘止损触发。"""
-        qtys, _entries = await self._positions_async()
+        qtys, entries = await self._positions_async()
         prices = self._prices()
+        equity = await self._equity(qtys)
         if qtys:
             if not all(symbol in prices for symbol in qtys):
                 self._risk.set_data_stale(True)
             else:
                 net = net_exposure(qtys, prices)
-                equity = await self._equity(qtys)
                 if self._risk.update_net_exposure(net=net, equity=equity, ts_ms=now_ms):
                     self._risk.enter_safe_mode("净敞口超限超过宽限期")
                     await self._alert(
                         f"净敞口 {net:.2f} 超过上限 {self._engine_cfg.net_exposure_cap}"
                     )
+        # R5~R8 每小时巡检同样推进（docs/07 §6、§9）：R6 / R8 触发即全平并写停机标志
+        if self._risk.on_equity(ts_ms=now_ms, equity=equity):
+            await self._halt_and_flatten(
+                now_ms, qtys, entries, reason=str(self._risk.state.halt_reason or "R6/R8")
+            )
+            qtys = {}
         for symbol, qty in list(qtys.items()):
             status = self._feed.status(symbol)
             if status and status != "TRADING":
