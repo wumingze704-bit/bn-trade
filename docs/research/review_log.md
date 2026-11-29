@@ -1201,6 +1201,29 @@ KeyError: 'YFIIUSDT'
 - 结论：**符合**；本次会话按 1 号继续执行 X1~X4（X0 判定 `reported_fail`）。
 
 
+## 2026-11-29 19:40 UTC X1~X4 判定前的数字核对（0 号调度第五部分第 2 条）
+
+- 复核对象：`docs/research/rounds/X1.md`~`X4.md` 与服务端原始输出 `artifacts/reports/X1..X4/grid.json`；
+  代码对象（`src/trade/research/`、`src/trade/strategies/`、`scripts/portfolio_backtest.py`、`configs/research.yaml`、
+  `configs/strategies/round_X*.yaml`）最新提交仍为 `2c3afd9` → 未变化，沿用 2026-11-29 11:38 UTC 的 B1~B15“符合”结论。
+- 服务器运行版本：X1 `HEAD = 445bc28`、X2 `HEAD = 153f641`、X3 `HEAD = 7f7db0e`、X4 `HEAD = 6d26f0a`，
+  每次运行前 `git rev-parse HEAD` 与本地提交一致（均只含本轮文档提交，代码树相同）。
+- 逐轮核对（`selected_metrics` / `fold_stats` / `scenarios` / `exec_tiers` / `checks` 与文档逐项一致）：
+  - X1：年化夏普 0.356208、净 953.173、最大回撤 0.101883、bootstrap 下限 −5.3659e−05、DSR 0.014850、
+    相对 X0 超额夏普 0.115936、`qualified_exec_tiers = [progressive, aggressive, extreme]`；
+    `checks` 与 `rounds/X1.md` 判定表一致（a/c/d/l 为 False）。
+  - X2：夏普 −0.156021、净 −1,381.548、成本 1,132.309、资金费 −606.926（成本为正记）、
+    `checks` 中 `shuffle_all_below_base`、`side_condition`、`exec_tier_ok` 均为 False，与文档一致。
+  - X3：夏普 −0.566690、净 −2,946.110、`delay1` 与 `shuffle` 两项均 False，`short_excess_sharpe −1.018384`。
+  - X4：夏普 −0.230670、净 −1,792.843、成本 1,571.345、`short_excess_sharpe −0.848502`、`qualified_exec_tiers = []`。
+- 试验与总账：服务器 `EXPERIMENTS.log` 解析 `kind=tuning = 104`、`kind=exec = 56`；
+  `ledger.trials_used = 104` = Σ rounds[].trials（X0 4 + X1 12 + X2 8 + X3 8 + X4 8 + R3 16 + R1 24 + R2 12 + R4 12）
+  + 冻结仓位试验 0 → **符合**。
+- `docs/research/short_report.md` 的汇总表与五轮文档逐项核对（夏普、复合月化、回撤与天数、最差月/周、分年、
+  资金费、成本、丢弃比例、与 X0 的相关系数与 β、超额收益与超额夏普）**符合**。
+- 结论：**符合**，X 轨五轮全部 `reported_fail`，按 1 号第十二部分第 5 条停一次（使用者先看纯做空结果）。
+
+
 ## 2026-11-29 11:38 UTC 执行 1 号之前的前置复核（对象：研究框架与 X0 网格）
 
 - 复核对象与提交哈希：`src/trade/research/`、`src/trade/strategies/`、`scripts/portfolio_backtest.py`、`configs/research.yaml`、`configs/strategies/round_X0.yaml` 均为 `6b5e306`（`git log -1 --format=%h -- <路径>`）；服务器 `~/trade` 运行前 `git rev-parse HEAD` = `6b5e3061ae5161e1f2aaaa52b6a177b059b5a34c`（bundle → fetch → `checkout -f --detach`，工作树无本地改动）。
