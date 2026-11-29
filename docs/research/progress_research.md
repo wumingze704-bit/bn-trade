@@ -7,9 +7,13 @@
   `trials_used` 60 → 72，`EXPERIMENTS.log` = 72 条 `kind=tuning` + 32 条 `kind=exec`。
 - 前置复核：`review_log.md` 2026-11-29 06:05 UTC（代码未变化、117 项可信度测试通过、无新缺陷、无 OPEN 项）。
 - 下一轮 R4（`configs/strategies/round_R4.yaml`，12 组 = 6 组 `{lookback_days, top_k}` × `{A, B}`，
-  中性、24 小时调仓）。等进程结束后：读 `artifacts/reports/R4/grid.json` 与 `EXPERIMENTS.log`
-  （预期新增 12 条 `kind=tuning` + 4 条 `kind=exec`）→ 在 `rounds/R4.md` 写结果与判定 → `ledger` 的 R4 行改为
-  `failed` / `qualified` 并把 `trials_used` 加 12（72 → 84）→ 提交推送 → 按第八部分顺序继续 R5。
+  中性、24 小时调仓）：2026-11-29 06:01 UTC（14:01 中国时间）在服务器启动，启动时 `HEAD = 227221a`
+  （代码树与本地一致），tmux 会话 `R4`（`/tmp/start_r4.sh`，`nice -n 10`），日志 `artifacts/reports/R4.log`；
+  启动 30 秒时 CPU 100%、RSS 526 MB。参照 R2（12 组约 5.2 小时）预计 5 小时左右
+  （约 2026-11-29 11:00~12:00 UTC，即 19:00~20:00 中国时间结束）。
+- 等进程结束后：读 `artifacts/reports/R4/grid.json` 与 `EXPERIMENTS.log`（预期新增 12 条 `kind=tuning` +
+  4 条 `kind=exec`）→ 在 `rounds/R4.md` 写结果与判定 → `ledger` 的 R4 行改为 `failed` / `qualified` 并把
+  `trials_used` 加 12（72 → 84）→ 提交推送 → 按第八部分顺序继续 R5。
 
 
 ## 当前状态（2026-11-29 00:40 UTC）：R1 判定 failed，启动 R2
