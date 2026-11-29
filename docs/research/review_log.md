@@ -1163,3 +1163,17 @@ KeyError: 'YFIIUSDT'
 
 仍为 OPEN：无（需使用者决定的事项列入下方报告）。
 
+
+### 2026-11-29 11:35 UTC 第二轮复核：D58（docs/07 §9 R13 与入口路径不一致）→ CLOSED
+
+- 复核对象：修复 D54~D57 后的代码（提交 `2c3afd9`），重新逐条读 `docs/07` §2/§4~§12 与实盘入口 `scripts/live_runner.py → trade.live.runner.Runner`。
+
+| 编号 | 状态 | 违反的条款 | 证据（修复前） | 影响 |
+| :--- | :--- | :--- | :--- | :--- |
+| D58 | CLOSED | 红线 7 相邻的一致性要求：`docs/07` §9 必须描述当前真实行为（AGENTS.md §5） | `docs/07:107` 写“R13 价差异常｜保留（简化）｜下单时价差 > 该币 24 小时中位数 × `engine.spread_median_mult` → 该币本次跳过（由执行器盘口检查保证）”；实际 `trade.live.risk.check_spread` 只被旧的 `trade.live.engine.LiveEngine` 使用（`live/engine.py:16`、`64`），入口 `Runner` 从不计算价差中位数，`ExchangeExecutor` 只做 `bid > 0 / ask ≥ bid` 的合法性检查（`execution.py:517-524`） | 文档声称存在价差异常过滤而入口路径没有：运维按文档判断风控覆盖范围会高估；没有价差历史的存储，无法按规格实现 |
+
+- 处理：只改文档，使其描述当前真实行为——`docs/07` §9 R13 行改为“未实现”，写明入口只用最优买卖价、价差成本体现在研究口径的半价差模型，`engine.spread_median_mult` 只由旧模块使用。是否实现价差硬阈值过滤（需要新增逐币价差历史与状态库字段）属交易规则取舍，列入需使用者决定项，未由 Agent 自行实现。
+- 复现：本条是文档与实现的对照差异，没有可执行断言可写（`tests/live/test_docs_live_consistency.py` 只覆盖 D43 的三条文档口径）；以 `grep` 结果（`check_spread` 的唯一调用点 `live/risk.py:152` 属于旧引擎）与上述 file:line 为证据。未修改任何测试。
+- 第二轮结论：除 D58（已 CLOSED）外未再发现“不符合”；“无法核实”项与上节相同（盘口录制分支、`openAlgoOrders` 字段）。
+- 修复提交：见 `progress_research.md` 第二轮小节。
+
