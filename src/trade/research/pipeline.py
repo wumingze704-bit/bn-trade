@@ -26,13 +26,15 @@ import yaml
 
 from trade.common.risk_rules import RiskLimits
 from trade.common.sizing import SizingConfig
-from trade.research.config import ResearchConfig
+from trade.research.config import BootstrapConfig, ResearchConfig
 from trade.research.data import load_market_data
 from trade.research.engine import Engine, RunResult, ScenarioOptions, Segment, Trade
 from trade.research.interface import EXPOSURE_NEUTRAL
 from trade.research.metrics import (
     annualized_sharpe,
+    annualized_vol,
     compound_monthly,
+    drawdown_probability,
     longest_drawdown_days,
     summarize,
     worst_week,
@@ -1194,8 +1196,17 @@ def select_choices(
     return choices
 
 
-def _block_metrics(result: RunResult) -> dict[str, float]:
-    """一次运行的指标块（情景、可执行口径与分折诊断共用）。"""
+def _block_metrics(result: RunResult, bootstrap: BootstrapConfig) -> dict[str, float]:
+    """一次运行的指标块（情景、可执行口径与分折诊断共用）。
+
+    Args:
+        result: 回测结果。
+        bootstrap: 移动块 bootstrap 设置（1 年回撤概率与全部 bootstrap 使用同一块长）。
+
+    Returns:
+        指标字典；`annualized_vol` 与 `drawdown_prob_80_1y` 是选档条件 d、b 款的输入
+        （docs/13 §7）。
+    """
     daily = result.daily_returns()
     std = float(daily.std(ddof=1)) if daily.size > 1 else 0.0
     equity = (1.0 + daily).cumprod() if daily.size else pd.Series(dtype="float64")
@@ -1203,6 +1214,13 @@ def _block_metrics(result: RunResult) -> dict[str, float]:
     return {
         "annualized_sharpe": annualized_sharpe(daily),
         "daily_sharpe": float(daily.mean() / std) if std > 0.0 else 0.0,
+        "annualized_vol": annualized_vol(daily),
+        "drawdown_prob_80_1y": drawdown_probability(
+            daily,
+            block_days=bootstrap.block_days,
+            iters=bootstrap.iters,
+            seed=bootstrap.seed,
+        ),
         "net_return": float(equity.iloc[-1] - 1.0) if equity.size else 0.0,
         "max_drawdown": drawdown,
         "longest_drawdown_days": longest_drawdown_days(equity),
@@ -1218,6 +1236,7 @@ def _block_metrics(result: RunResult) -> dict[str, float]:
         "mark_fallback": float(result.mark_fallback),
         "neutral_skipped": float(result.neutral_skipped),
         "risk_events": float(len(result.risk_events)),
+        "cap_breach_hours": float(sum(result.cap_breaches.values())),
     }
 
 
@@ -1248,11 +1267,22 @@ def _fold_stats(
     return stats
 
 
-def _x0_reference_daily(root: Path, out_dir: Path) -> pd.Series | None:
+def _x0_reference_daily(*, root: Path, out_dir: Path, config: ResearchConfig) -> pd.Series | None:
     """X0 中 N = 20 那组自身拼接曲线的日收益（docs/13 §7 第 11 条）。
 
+    基准曲线必须与当前 code_hash / data_hash / config_hash 一致：哈希不符时抛错，
+    不得拿旧口径的曲线当基准（红线 12）。
+
+    Args:
+        root: 仓库根。
+        out_dir: `artifacts/reports`。
+        config: 研究配置。
+
     Returns:
-        日收益序列；X0 网格或结果不存在时返回 None（第 11 条无法判定）。
+        日收益序列；X0 网格或结果文件不存在时返回 None（第 11 条无法判定，按不通过处理）。
+
+    Raises:
+        ValueError: 结果文件存在但哈希与当前代码 / 数据 / 配置不一致。
     """
     grid_path = root / "configs" / "strategies" / "round_X0.yaml"
     if not grid_path.is_file():
@@ -1267,8 +1297,20 @@ def _x0_reference_daily(root: Path, out_dir: Path) -> pd.Series | None:
     path = group_cache_path(out_dir / "X0" / "groups", family, params_key(params))
     if not path.is_file():
         return None
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    return _series_from_json(payload["own"]["daily"])
+    hashes = compute_hashes(
+        config=config,
+        root=root,
+        grid_path=grid_path,
+        extra_configs=[root / "configs" / "sizing_research.yaml", root / "configs" / "base.yaml"],
+        family=family,
+    )
+    group = load_group(path, hashes)
+    if group is None:
+        raise ValueError(
+            f"X0 基准曲线与当前 code_hash / data_hash / config_hash 不一致：{path}"
+            "（docs/13 §7 第 11 条要求同一口径，请先重跑 X0；红线 12）"
+        )
+    return group.own_daily
 
 
 def _short_excess_sharpe(daily: pd.Series, reference: pd.Series | None) -> float | None:
@@ -1752,7 +1794,7 @@ def _evaluate_selected(
 
     signal_path = _run(signal_sizing)
     scenario_stats = {
-        name: _block_metrics(_run(signal_sizing, SCENARIO_OPTIONS[name]))
+        name: _block_metrics(_run(signal_sizing, SCENARIO_OPTIONS[name]), config.bootstrap)
         for name in scenarios
         if name != "shuffle"
     }
@@ -1768,14 +1810,15 @@ def _evaluate_selected(
             )
             shuffle_sharpes.append(annualized_sharpe(seeded.daily_returns()))
         scenario_stats["shuffle"] = _block_metrics(
-            _run(signal_sizing, SCENARIO_OPTIONS["shuffle"], seed=config.shuffle.seed)
+            _run(signal_sizing, SCENARIO_OPTIONS["shuffle"], seed=config.shuffle.seed),
+            config.bootstrap,
         )
     tier_stats: dict[str, dict[str, float]] = {}
     exec_records: list[dict[str, Any]] = []
     now = datetime.now(UTC).isoformat()
     for tier_name, (tier_sizing, tier_risk) in exec_tiers.items():
         tier_path = _run(tier_sizing, tier_risk=tier_risk)
-        stats = _block_metrics(tier_path)
+        stats = _block_metrics(tier_path, config.bootstrap)
         tier_stats[tier_name] = stats
         exec_records.append(
             {
@@ -1803,7 +1846,8 @@ def _evaluate_selected(
     short_excess = None
     if family in _SHORT_ONLY_FAMILIES:
         short_excess = _short_excess_sharpe(
-            signal_path.daily_returns(), _x0_reference_daily(root, out_dir)
+            signal_path.daily_returns(),
+            _x0_reference_daily(root=root, out_dir=out_dir, config=config),
         )
     checks = _checks(
         family=family,

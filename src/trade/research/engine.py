@@ -141,6 +141,9 @@ class RunResult:
     neutral_skipped: int = 0
     liquidations: int = 0
     liquidation_loss: float = 0.0
+    # 组合上限越界的小时数（symbol → 次数）：max_positions / total_notional / margin /
+    # net_exposure。用于事后核对风险包络是否被守住（docs/13 §3 第 5、6 条）。
+    cap_breaches: dict[str, int] = field(default_factory=dict)
     segments: list[str] = field(default_factory=list)
     params: dict[str, float] = field(default_factory=dict)
     # BTCUSDT 日线（β 与 alpha 夏普的基准，docs/13 §7）
@@ -268,11 +271,14 @@ class Engine:
             self._check_stops(ts)
             # 7) 下架 / 断档
             self._handle_gaps(ts)
-            # 8) 收盘盯市并记录权益与净敞口
+            # 8) 收盘盯市并记录权益、净敞口与组合上限越界计数
             equity_close = self._mark_at(ts)
             self.equity_ts.append(ts)
             self.equity.append(equity_close)
-            self.net_exposure.append(self._net_exposure_at(ts, equity_close))
+            net_ratio, breaches = self._book_state(ts, equity_close)
+            self.net_exposure.append(net_ratio)
+            for name in breaches:
+                self.cap_breaches[name] = self.cap_breaches.get(name, 0) + 1
             self.last_funding_ts = ts
         if self.positions:
             last_ts = int(self.equity_ts[-1])
@@ -303,6 +309,7 @@ class Engine:
             neutral_skipped=self.neutral_skipped,
             liquidations=self.liquidations,
             liquidation_loss=self.liquidation_loss,
+            cap_breaches=dict(self.cap_breaches),
             segments=labels,
             benchmark_ts=benchmark_ts,
             benchmark_close=benchmark_close,
@@ -348,6 +355,7 @@ class Engine:
         self.short_gross = 0.0
         self.net_exposure: list[float] = []
         self.risk_events: list[str] = []
+        self.cap_breaches: dict[str, int] = {}
         self.rng = np.random.default_rng(self.seed)
         self.risk = RiskState(peak_equity=initial_equity)
         self.last_funding_ts = self.run_start_ms
@@ -386,30 +394,46 @@ class Engine:
         last = mark.last_index_before(ts + 1)
         return float(mark.close[last]) if last >= 0 else None
 
-    def _net_exposure_at(self, ts: int, equity: float) -> float:
-        """当前净敞口 = Σ 带方向名义 ÷ 权益（docs/13 §7 第 9 条）。
+    def _book_state(self, ts: int, equity: float) -> tuple[float, list[str]]:
+        """记录净敞口并检查组合上限（docs/13 §3 第 5、6 条、§7 第 9 条）。
 
         Args:
             ts: 当前 K 线收盘时刻，毫秒。
             equity: 该时刻的盯市权益，USDT。
 
         Returns:
-            净敞口比例（多为正、空为负）；权益 ≤ 0 时返回 0。
+            (净敞口比例, 本小时越界的上限名列表)。上限名取 `max_positions` /
+            `total_notional` / `margin` / `net_exposure`。
 
         Raises:
             ValueError: 持仓币在 `ts` 之前没有任何可用收盘价（红线 12）。
         """
-        if equity <= 0.0:
-            return 0.0
+        breaches: list[str] = []
+        if not self.positions or equity <= 0.0:
+            return 0.0, breaches
         net = 0.0
+        gross = 0.0
+        margin = 0.0
+        leverage = float(self.sizing_cfg.leverage)
         for position in self.positions.values():
             price = self._price_at(position.symbol, ts)
             if price is None:
                 raise ValueError(
                     f"{position.symbol} 在 {ts} 没有可用收盘价，无法记录净敞口（红线 12）"
                 )
-            net += position.side * position.qty * price
-        return net / equity
+            value = position.qty * price
+            net += position.side * value
+            gross += abs(value)
+            margin += position.notional / leverage
+        if len(self.positions) > self.portfolio_cfg.max_positions:
+            breaches.append("max_positions")
+        if gross > self.portfolio_cfg.total_notional_cap * equity:
+            breaches.append("total_notional")
+        if margin > self.portfolio_cfg.margin_cap * equity:
+            breaches.append("margin")
+        if abs(net) > self.portfolio_cfg.net_exposure_cap * equity:
+            breaches.append("net_exposure")
+        return net / equity, breaches
 
     def _open(self, planned: PlannedPosition, ts: int, equity: float) -> None:
         """在 `open_time = ts` 的 K 线开盘成交，并按入场标记价格设止损价（docs/13 §4）。"""
@@ -530,6 +554,8 @@ class Engine:
     def _apply_funding(self, ts: int) -> None:
         """结算 `last_funding_ts < calc_time <= ts` 的资金费（多头付正费率）。
 
+        结算价格取 `ts` 时刻已收盘的价格（`_settlement_price`，红线 1），
+        不得用 `ts` 之后才产生的收盘价，否则仓位规模与风控会用上未来信息。
         缺失处理（1 号 B 第 1 条）：没有资金费序列、或距上一次结算超过 1.5 倍中位结算间隔时，
         按该币过去 7 天平均每小时费率估算；该币过去 7 天也没有结算时按同期 U(R) 资金费中位数
         估算，两者分别计数；任何情况下都不把资金费当成 0。
@@ -558,11 +584,34 @@ class Engine:
             position.funding += payment
             self.funding_total += payment
 
+    def _price_known_at(self, symbol: str, ts: int) -> float | None:
+        """`ts` 时刻已知的最近收盘价（`open_time < ts` 的最后一根，红线 1）。
+
+        Args:
+            symbol: 币种。
+            ts: 当前时刻（毫秒）。
+
+        Returns:
+            已知最近的收盘价；没有已收盘 K 线时退回已收盘的标记价格；都没有返回 None。
+        """
+        bars = self.market.bars(symbol)
+        index = bars.last_index_before(ts)
+        if index >= 0:
+            return float(bars.close[index])
+        mark = self.market.mark_bars(symbol)
+        if mark is not None:
+            mark_index = mark.last_index_before(ts)
+            if mark_index >= 0:
+                return float(mark.close[mark_index])
+        return None
+
     def _settlement_price(self, symbol: str, ts: int) -> float:
-        """资金费结算使用的价格（收盘价优先，缺失时用标记价格）。"""
-        price = self._price_at(symbol, ts)
-        if price is None or price <= 0.0:
-            price = self._mark_price_at(symbol, ts)
+        """资金费结算使用的价格：结算时刻已收盘的价格（红线 1，不得用 ts 之后的收盘价）。
+
+        Raises:
+            ValueError: 取不到已收盘价格（红线 12）。
+        """
+        price = self._price_known_at(symbol, ts)
         if price is None or price <= 0.0:
             raise ValueError(f"{ts} 结算资金费缺少 {symbol} 的价格（红线 12）")
         return price
@@ -862,6 +911,7 @@ class Engine:
         if view.now_ms < self.run_start_ms:
             return
         held = {symbol: position.side for symbol, position in self.positions.items()}
+        held_book = {symbol: position.notional for symbol, position in self.positions.items()}
         decision = self.strategy.decide(view, held)
         targets: list[Target] = list(decision.targets)
         if self.options.long_only:
@@ -870,6 +920,12 @@ class Engine:
             targets = [t for t in targets if t.side < 0]
         if self.options.shuffle:
             targets = self._shuffle_targets(targets, view)
+        # 中性策略本次目标只有一侧：本次不开新仓，另一侧按目标为空平掉（docs/13 §3 第 4 条）
+        neutral_one_side = (
+            decision.exposure == EXPOSURE_NEUTRAL
+            and bool(targets)
+            and len({target.side for target in targets}) < 2
+        )
         # 反向：目标方向与持仓相反时，同一根 K 线开盘先平旧仓再开新仓，两笔成本都计入（docs/13 §4）
         desired = {target.symbol: target.side for target in targets}
         for symbol in [
@@ -895,12 +951,18 @@ class Engine:
             fee_taker=self.fee_taker,
             blocked=blocked,
             held=held,
+            held_notional=held_book,
             sizing_mode=self.sizing_mode,
         )
         self.dropped += stats.dropped
         self.attempted += stats.attempted
         self.dropped_min_notional += stats.dropped_min_notional
-        keep = {position.symbol for position in planned} | stats.kept_symbols
+        if stats.neutral_one_side or neutral_one_side:
+            # 中性策略一侧没有可成交目标：本次不开新仓，并把另一侧按目标为空平掉
+            # （docs/13 §3 第 4 条：不得留下单边敞口）
+            keep: set[str] = set()
+        else:
+            keep = {position.symbol for position in planned} | stats.kept_symbols
         for symbol in [s for s in self.positions if s not in keep]:
             self._close(self.positions[symbol], ts, "rebalance", use_open=True)
         for item in planned:

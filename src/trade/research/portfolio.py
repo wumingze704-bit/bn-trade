@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -59,6 +59,13 @@ class PlanStats:
     capped: dict[str, int] = field(default_factory=dict)
     beta_default: int = 0
     vol_missing: int = 0
+    # 已持仓按“原名义不动”计入组合上限（docs/13 §3 第 5、6 条）
+    held_positions: int = 0
+    held_notional: float = 0.0
+    # 已持仓缺日线数据、无法并入模式 B 的协方差：计数并报告（不得静默，红线 12）
+    held_vol_missing: int = 0
+    # 中性策略本次调仓一侧没有可成交目标：引擎必须把另一侧按目标为空平掉（docs/13 §3 第 4 条）
+    neutral_one_side: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,6 +90,26 @@ def half_spread_for(
     if price is not None and price > 0.0 and tick is not None and tick > 0.0:
         floor = 0.5 * tick / price
     return max(floor, bp * _BP)
+
+
+def _impact_slip(view: View, symbol: str, notional: float, exec_cfg: ExecutionConfig) -> float:
+    """平方根冲击滑点（docs/13 §4）：与引擎成交口径同一公式，供仓位计算估计止损成本。
+
+    Args:
+        view: 决策时刻视角（只用已收盘数据）。
+        symbol: 币种。
+        notional: 名义价值估计，USDT。
+        exec_cfg: 执行与成本参数。
+
+    Returns:
+        单边滑点比例（0.0001 = 1bp），不小于 `slip_min_bp`。
+    """
+    base = exec_cfg.slip_min_bp * _BP
+    vol = view.hourly_vol(symbol, exec_cfg.impact_vol_hours)
+    volume = view.mean_quote_volume(symbol, exec_cfg.impact_vol_hours)
+    if not vol or not volume or volume <= 0.0 or notional <= 0.0:
+        return base
+    return max(base, exec_cfg.impact_y * vol * math.sqrt(notional / volume))
 
 
 def symbol_betas(view: View, symbols: set[str], sizing_cfg: SizingConfig) -> dict[str, float]:
@@ -125,6 +152,7 @@ def plan_positions(
     fee_taker: float,
     blocked: Mapping[str, int],
     held: Mapping[str, int] | None = None,
+    held_notional: Mapping[str, float] | None = None,
     sizing_mode: str | None = None,
 ) -> tuple[list[PlannedPosition], PlanStats]:
     """把策略目标转换为可成交的名义价值（docs/13 §3）。
@@ -140,6 +168,9 @@ def plan_positions(
         fee_taker: 吃单费率。
         blocked: 冷却中的币（symbol → 解禁时刻），冷却期内不新开仓。
         held: 当前持仓方向（symbol → ±1）；已同向持有的目标不重复开仓，也不计入应开仓位。
+        held_notional: 当前持仓的入场名义（symbol → USDT，正数）。上限（总名义、保证金、
+            持仓数、净敞口）按“已持仓 + 本次新建”合计校验（docs/13 §3 第 5、6 条）；
+            None 表示调用方已把全部目标当作新仓（实盘引擎按目标差额下单的用法）。
         sizing_mode: `fixed_risk`（模式 A）或 `vol_target`（模式 B）；
             缺省取 `sizing_cfg.sizing_mode`。
 
@@ -153,7 +184,8 @@ def plan_positions(
     if mode not in _SIZING_MODES:
         raise ValueError(f"未知仓位模式：{mode}（13 §3 允许 {sorted(_SIZING_MODES)}）")
     held = held or {}
-    stats = PlanStats()
+    held_book = {symbol: float(value) for symbol, value in (held_notional or {}).items()}
+    stats = PlanStats(held_positions=len(held_book), held_notional=sum(held_book.values()))
     top_symbols = top_volume_symbols(view, view.universe_symbols(), exec_cfg.half_spread_top_n)
     candidates = _valid_candidates(
         decision,
@@ -173,6 +205,8 @@ def plan_positions(
             sizing_cfg=sizing_cfg,
             exec_cfg=exec_cfg,
             stats=stats,
+            held_book=held_book,
+            held=held,
         )
     else:
         planned = _fixed_risk_positions(
@@ -186,8 +220,8 @@ def plan_positions(
             top_symbols=top_symbols,
             stats=stats,
         )
-    # 持仓数不超过 max_positions：按多空交替顺序截断，每侧至多 ⌊max_positions ÷ 2⌋（docs/13 §3）
-    planned = _truncate_alternating(planned, portfolio_cfg.max_positions)
+    # 持仓数不超过 max_positions：已持仓先占名额，剩余名额按多空交替顺序分配（docs/13 §3）
+    planned = _truncate_alternating(planned, portfolio_cfg.max_positions - len(held_book))
     capped, stats = _apply_caps(
         planned,
         decision=decision,
@@ -196,27 +230,37 @@ def plan_positions(
         sizing_cfg=sizing_cfg,
         portfolio_cfg=portfolio_cfg,
         stats=stats,
+        held_book=held_book,
+        held=held,
     )
     return _drop_unexecutable(capped, decision=decision, stats=stats), stats
 
 
-def _truncate_alternating(
-    planned: list[PlannedPosition], max_positions: int
-) -> list[PlannedPosition]:
-    """按多空交替顺序截断到 `max_positions` 个（docs/13 §3 第 6 条）。
+def _truncate_alternating(planned: list[PlannedPosition], limit: int) -> list[PlannedPosition]:
+    """按多空交替顺序截断到 `limit` 个（docs/13 §3 第 6 条）。
 
     不得先排满多头再截断空头（1 号第五部分 B 第 15 条 d 款）：两侧逐个交替取，任一侧取完后
-    继续取另一侧，直到达到 `max_positions`。不对每侧设固定对称上限，否则预登记的
+    继续取另一侧，直到达到上限。不对每侧设固定对称上限，否则预登记的
     “1 个多头腿 + N 个空头腿”方向（R12，N + 1 ≤ max_positions）会被系统性截断成一侧。
+    已持仓在调用方计入 `limit`（`max_positions − 已持仓数`），因此这里只分剩余名额。
+
+    Args:
+        planned: 本次新建的仓位。
+        limit: 本次最多能新建的仓位数；≤ 0 时全部丢弃。
+
+    Returns:
+        截断后的仓位列表。
     """
+    if limit <= 0:
+        return []
     longs = [position for position in planned if position.side > 0]
     shorts = [position for position in planned if position.side < 0]
     result: list[PlannedPosition] = []
     index = 0
-    while len(result) < max_positions and (index < len(longs) or index < len(shorts)):
+    while len(result) < limit and (index < len(longs) or index < len(shorts)):
         if index < len(longs):
             result.append(longs[index])
-        if len(result) < max_positions and index < len(shorts):
+        if len(result) < limit and index < len(shorts):
             result.append(shorts[index])
         index += 1
     return result
@@ -244,9 +288,11 @@ def _drop_unexecutable(
             stats.dropped_min_notional += 1
             continue
         kept.append(position)
-    if decision.exposure == EXPOSURE_NEUTRAL and len({p.side for p in kept}) < 2:
-        # 任一侧没有可成交目标：本次不开新仓，另一侧按目标为空平掉（engine 平掉不在 keep 的仓位）
+    if decision.exposure == EXPOSURE_NEUTRAL and kept and len({p.side for p in kept}) < 2:
+        # 任一侧没有可成交目标：本次不开新仓，并把另一侧按目标为空平掉（docs/13 §3 第 4 条）。
+        # 引擎看到该标志会把该策略的现存仓位全部平掉，避免留下单边敞口。
         stats.dropped += len(kept)
+        stats.neutral_one_side = True
         return []
     return kept
 
@@ -320,13 +366,24 @@ def _fixed_risk_positions(
     for candidate in candidates:
         target = candidate.target
         spread = half_spread_for(view, target.symbol, exec_cfg, top_symbols)
-        slip = exec_cfg.slip_min_bp * _BP
+        slip_floor = exec_cfg.slip_min_bp * _BP
         rate = loss_rate(
             sl=target.sl,
-            slip_stop=exec_cfg.stop_slip_mult * slip,
+            slip_stop=exec_cfg.stop_slip_mult * slip_floor,
             half_spread=spread,
             fee_taker=fee_taker,
         )
+        # 止损亏损率里的滑点用平方根冲击估计，不得只用 1bp 最小值（docs/13 §3 第 1 条）。
+        # 冲击依赖名义，而名义又依赖亏损率，因此用最小滑点先估一次名义，再用该名义重算一次。
+        provisional = equity * sizing_cfg.risk_per_trade / rate if rate > 0.0 else 0.0
+        slip = _impact_slip(view, target.symbol, provisional, exec_cfg)
+        if slip > slip_floor:
+            rate = loss_rate(
+                sl=target.sl,
+                slip_stop=exec_cfg.stop_slip_mult * slip,
+                half_spread=spread,
+                fee_taker=fee_taker,
+            )
         result = calc_notional(
             base=equity,
             sl=target.sl,
@@ -377,8 +434,15 @@ def _vol_target_positions(
     sizing_cfg: SizingConfig,
     exec_cfg: ExecutionConfig,
     stats: PlanStats,
+    held_book: Mapping[str, float],
+    held: Mapping[str, int],
 ) -> list[PlannedPosition]:
-    """模式 B：波动率倒数权重 + 组合事前波动缩放 + 15% 防灾止损（13 §3）。"""
+    """模式 B：波动率倒数权重 + 组合事前波动缩放 + 15% 防灾止损（13 §3 第 2 条）。
+
+    缩放系数按“已持仓 + 本次新建”的合计组合求解（已持仓以入场名义计入协方差权重），
+    不只看本次新仓；已持仓单独已超过目标波动时本次不开新仓（上限只缩不放）。
+    已持仓缺日线数据、无法并入协方差时不计入并计入 `held_vol_missing`（红线 12：计数报告）。
+    """
     stats.attempted += len(candidates)
     stop_max = exec_cfg.stop_max
     weights: dict[str, float] = {}
@@ -404,20 +468,31 @@ def _vol_target_positions(
         candidates_by_symbol[symbol] = candidate
     if not weights:
         return []
-    covariance, kept = _covariance(view, weights, sizing_cfg, stats)
+    symbols = sorted({*weights, *held_book})
+    covariance, kept = _covariance(view, symbols, sizing_cfg, stats, new_symbols=set(weights))
     if covariance is None or not kept:
         return []
-    weight_vector = np.asarray([weights[symbol] for symbol in kept], dtype="float64")
-    variance = float(weight_vector @ covariance @ weight_vector)
-    if not np.isfinite(variance) or variance <= 0.0:
-        raise ValueError(
-            f"{view.now_ms} 模式 B 组合事前波动为 {variance}，无法缩放到目标波动（{kept}，13 §3）"
-        )
-    scale = sizing_cfg.target_vol / (_ANNUALIZATION * math.sqrt(variance))
+    column = {symbol: index for index, symbol in enumerate(kept)}
+    scale = _solve_vol_scale(
+        covariance=covariance,
+        column=column,
+        weights=weights,
+        held_book=held_book,
+        held=held,
+        equity=equity,
+        sizing_cfg=sizing_cfg,
+        stats=stats,
+        now_ms=view.now_ms,
+    )
+    if scale <= 0.0:
+        return []
     risk_cap = equity * sizing_cfg.max_risk_per_trade / stop_max
     position_cap = equity * sizing_cfg.position_frac * float(sizing_cfg.leverage)
     planned: list[PlannedPosition] = []
-    for symbol in kept:
+    for symbol in sorted(weights):
+        if symbol not in column:
+            # 协方差缺该币的日线数据：已由 _covariance 丢弃并计数（红线 12）
+            continue
         candidate = candidates_by_symbol[symbol]
         notional = equity * scale * weights[symbol]
         liquidity_cap = sizing_cfg.liq_cap * candidate.mean_volume
@@ -475,18 +550,105 @@ def _cap_reason(
     return "risk_cap"
 
 
-def _covariance(
-    view: View,
+def _solve_vol_scale(
+    *,
+    covariance: np.ndarray,
+    column: Mapping[str, int],
     weights: Mapping[str, float],
+    held_book: Mapping[str, float],
+    held: Mapping[str, int],
+    equity: float,
     sizing_cfg: SizingConfig,
     stats: PlanStats,
+    now_ms: int,
+) -> float:
+    """求解使“已持仓 + 新建”组合事前年化波动 = `target_vol` 的缩放系数（只缩不放）。
+
+    设新建仓位的杠杆权重向量为 `u = weight`、已持仓为 `h = 入场名义 ÷ 权益`（都取绝对值，
+    与既有实现一致的保守口径），组合收益方差 = `s²·uᵀΣu + 2s·hᵀΣu + hᵀΣh`；
+    目标方差 = `(target_vol ÷ √365)²`，解一元二次方程取正根。
+
+    Args:
+        covariance: 组合日收益协方差（`kept` 的顺序）。
+        column: symbol → 协方差矩阵列号。
+        weights: 新建仓位的相对权重（`weight ÷ σ`）。
+        held_book: 已持仓入场名义（symbol → USDT，正数）。
+        held: 已持仓方向（symbol → ±1）。
+        equity: 当前权益，USDT。
+        sizing_cfg: 风险包络。
+        stats: 组合层统计（`held_vol_missing` / `held_exceeds_target` 计数）。
+        now_ms: 决策时刻（报错上下文）。
+
+    Returns:
+        缩放系数（≥ 0）；已持仓单独已超过目标波动时返回 0.0。
+
+    Raises:
+        ValueError: 新建仓位的方差项非正、或已持仓缺少方向（红线 12）。
+    """
+    size = len(column)
+    new_vector = np.zeros(size, dtype="float64")
+    held_vector = np.zeros(size, dtype="float64")
+    for symbol, weight in weights.items():
+        index = column.get(symbol)
+        if index is not None:
+            new_vector[index] = weight
+    for symbol, notional in held_book.items():
+        index = column.get(symbol)
+        if index is None:
+            # 已持仓缺日线数据：不计入协方差，计数报告（红线 12）
+            stats.held_vol_missing += 1
+            continue
+        if held.get(symbol, 0) == 0:
+            raise ValueError(f"{now_ms} 已持仓 {symbol} 缺少方向，无法计算组合波动（红线 12）")
+        held_vector[index] = notional / equity if equity > 0.0 else 0.0
+    variance_new = float(new_vector @ covariance @ new_vector)
+    if not np.isfinite(variance_new) or variance_new <= 0.0:
+        raise ValueError(
+            f"{now_ms} 模式 B 组合事前波动为 {variance_new}，无法缩放到目标波动"
+            f"（{sorted(weights)}，13 §3）"
+        )
+    cross = float(held_vector @ covariance @ new_vector)
+    variance_held = float(held_vector @ covariance @ held_vector)
+    target_variance = (sizing_cfg.target_vol / _ANNUALIZATION) ** 2
+    if variance_held >= target_variance:
+        # 已持仓单独已达到目标波动：本次不开新仓（上限只缩不放）
+        stats.capped["held_exceeds_target"] = stats.capped.get("held_exceeds_target", 0) + 1
+        return 0.0
+    discriminant = cross * cross - variance_new * (variance_held - target_variance)
+    if discriminant < 0.0:
+        return 0.0
+    scale = (-cross + math.sqrt(discriminant)) / variance_new
+    return scale if np.isfinite(scale) and scale > 0.0 else 0.0
+
+
+def _covariance(
+    view: View,
+    symbols: Sequence[str],
+    sizing_cfg: SizingConfig,
+    stats: PlanStats,
+    *,
+    new_symbols: Collection[str],
 ) -> tuple[np.ndarray | None, list[str]]:
-    """过去 `cov_lookback_days` 天日收益的协方差矩阵与保留的币（13 §3）。"""
+    """过去 `cov_lookback_days` 天日收益的协方差矩阵与保留的币（13 §3 第 2 条）。
+
+    Args:
+        view: 决策时刻视角。
+        symbols: 需要计算的币（新建 + 已持仓）。
+        sizing_cfg: 风险包络（协方差窗口）。
+        stats: 统计（新建币缺数据计入 dropped，已持仓缺数据计入 held_vol_missing）。
+        new_symbols: 其中属于“本次新建”的币；其余视为已持仓。
+
+    Returns:
+        (协方差矩阵, 保留的币)；没有足够共同观测时返回 (None, [])。
+    """
     series: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-    for symbol in weights:
+    for symbol in symbols:
         data = view.daily_returns(symbol, sizing_cfg.cov_lookback_days)
         if data is None:
-            _drop_without_vol(stats, "no_cov")
+            if symbol in new_symbols:
+                _drop_without_vol(stats, "no_cov")
+            else:
+                stats.held_vol_missing += 1
         else:
             series[symbol] = data
     if not series:
@@ -495,8 +657,11 @@ def _covariance(
     for times, _ in series.values():
         common = times if common is None else np.intersect1d(common, times)
     if common is None or common.size < _MIN_COV_OBS:
-        for _symbol in series:
-            _drop_without_vol(stats, "no_cov")
+        for symbol in series:
+            if symbol in new_symbols:
+                _drop_without_vol(stats, "no_cov")
+            else:
+                stats.held_vol_missing += 1
         return None, []
     kept = sorted(series)
     matrix = np.empty((common.size, len(kept)), dtype="float64")
@@ -550,39 +715,62 @@ def _apply_caps(
     sizing_cfg: SizingConfig,
     portfolio_cfg: PortfolioConfig,
     stats: PlanStats,
+    held_book: Mapping[str, float],
+    held: Mapping[str, int],
 ) -> tuple[list[PlannedPosition], PlanStats]:
-    """β 中性、净敞口、总名义与保证金上限（docs/13 §3）。"""
+    """β 中性、净敞口、总名义与保证金上限（docs/13 §3 第 3~6 条）。
+
+    总名义、保证金与净敞口按“已持仓 + 本次新建”合计校验：已持仓以入场名义计入，
+    本次只能缩小新建仓位；已持仓自身已越过上限时本次不再开新仓（上限只缩不放）。
+    """
     if not planned:
         return planned, stats
     if decision.exposure == EXPOSURE_NEUTRAL:
         if len({position.side for position in planned}) < 2:
-            # 任一侧没有可成交目标时本次不开新仓（docs/13 §3 第 4 条）
+            # 任一侧没有可成交目标时本次不开新仓，另一侧由引擎按目标为空平掉（docs/13 §3 第 4 条）
+            stats.neutral_one_side = True
             return [], stats
         planned = _neutral_balance(
             planned, view=view, equity=equity, sizing_cfg=sizing_cfg, stats=stats
         )
-    long_total = sum(p.notional for p in planned if p.side > 0)
-    short_total = sum(p.notional for p in planned if p.side < 0)
+    leverage = float(sizing_cfg.leverage)
+    held_long = sum(n for s, n in held_book.items() if held.get(s, 1) > 0)
+    held_short = sum(n for s, n in held_book.items() if held.get(s, 1) < 0)
+    held_total = held_long + held_short
+    planned_long = sum(p.notional for p in planned if p.side > 0)
+    planned_short = sum(p.notional for p in planned if p.side < 0)
     if decision.exposure != EXPOSURE_NEUTRAL:
-        net = long_total - short_total
-        if abs(net) > portfolio_cfg.net_exposure_cap * equity > 0.0:
-            target_net = portfolio_cfg.net_exposure_cap * equity * (1.0 if net > 0 else -1.0)
-            heavier = 1 if net > 0 else -1
-            heavier_total = long_total if heavier > 0 else short_total
-            lighter_total = short_total if heavier > 0 else long_total
-            scale = (lighter_total + target_net) / heavier_total if heavier_total > 0 else 0.0
-            planned = [_scaled(p, scale) if p.side == heavier else p for p in planned]
-            long_total = sum(p.notional for p in planned if p.side > 0)
-            short_total = sum(p.notional for p in planned if p.side < 0)
-    total = long_total + short_total
-    scale = 1.0
-    if total > portfolio_cfg.total_notional_cap * equity > 0.0:
-        scale = min(scale, portfolio_cfg.total_notional_cap * equity / total)
-    margin = total / float(sizing_cfg.leverage)
-    if margin > portfolio_cfg.margin_cap * equity > 0.0:
-        scale = min(scale, portfolio_cfg.margin_cap * equity / margin)
-    if scale < 1.0:
-        planned = [_scaled(p, scale) for p in planned]
+        net_cap = portfolio_cfg.net_exposure_cap * equity
+        net = held_long - held_short + planned_long - planned_short
+        if net_cap > 0.0 and abs(net) > net_cap:
+            excess = abs(net) - net_cap
+            heavier_is_long = net > 0.0
+            heavier_planned = planned_long if heavier_is_long else planned_short
+            if heavier_planned > 0.0:
+                scale = max(0.0, (heavier_planned - excess) / heavier_planned)
+                planned = [
+                    _scaled(p, scale) if (p.side > 0) == heavier_is_long else p for p in planned
+                ]
+                planned_long = sum(p.notional for p in planned if p.side > 0)
+                planned_short = sum(p.notional for p in planned if p.side < 0)
+            net = held_long - held_short + planned_long - planned_short
+            if abs(net) > net_cap:
+                # 缩新建仓位也无法回到上限（已持仓自身越界）：本次不开新仓
+                stats.capped["held_net_over_cap"] = stats.capped.get("held_net_over_cap", 0) + 1
+                return [], stats
+    total_cap = portfolio_cfg.total_notional_cap * equity
+    margin_cap = portfolio_cfg.margin_cap * equity
+    headroom_total = total_cap - held_total
+    headroom_margin = (margin_cap - held_total / leverage) * leverage
+    headroom = min(headroom_total, headroom_margin)
+    planned_total = planned_long + planned_short
+    if planned_total > 0.0:
+        if headroom <= 0.0:
+            # 已持仓已占满总名义 / 保证金上限：本次不开新仓
+            stats.capped["held_at_cap"] = stats.capped.get("held_at_cap", 0) + 1
+            return [], stats
+        if planned_total > headroom:
+            planned = [_scaled(p, headroom / planned_total) for p in planned]
     planned = [p for p in planned if p.notional > 0.0]
     stats.long_notional = sum(p.notional for p in planned if p.side > 0)
     stats.short_notional = sum(p.notional for p in planned if p.side < 0)

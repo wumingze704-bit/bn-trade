@@ -160,9 +160,27 @@ def deflated_sharpe_research(
 
 
 def bootstrap_trade_bp(
-    trades: list[Trade], *, iters: int, seed: int, alpha: float = 0.05
+    trades: list[Trade], *, iters: int, seed: int, block_days: int, alpha: float = 0.05
 ) -> dict[str, float]:
-    """单笔净期望（bp）的 UTC 日分块 bootstrap 95% 置信区间（docs/13 §7）。"""
+    """单笔净期望（bp）的 UTC 日移动块 bootstrap 95% 置信区间（docs/13 §7）。
+
+    块长与全部 bootstrap 相同（`bootstrap.block_days` 天），不得逐日独立重抽。
+
+    Args:
+        trades: 交易列表（名义 ≤ 0 的不计入）。
+        iters: 重抽次数。
+        seed: 随机种子。
+        block_days: 块长（UTC 日）。
+        alpha: 显著性水平（默认 0.05，输出 95% 区间）。
+
+    Returns:
+        {`lower_bp`, `upper_bp`, `mean_bp`, `n_days`, `n_trades`}。
+
+    Raises:
+        ValueError: 块长非正（红线 12）。
+    """
+    if block_days <= 0:
+        raise ValueError(f"bootstrap 块长必须为正：{block_days}（docs/13 §7）")
     valid = [trade for trade in trades if trade.notional > 0.0]
     if not valid:
         return {"lower_bp": 0.0, "upper_bp": 0.0, "mean_bp": 0.0, "n_days": 0.0, "n_trades": 0.0}
@@ -171,16 +189,23 @@ def bootstrap_trade_bp(
         by_day.setdefault(utc_day(trade.entry_ts), []).append(
             trade.net_pnl / trade.notional * 10_000.0
         )
-    totals = np.asarray([sum(values) for values in by_day.values()], dtype="float64")
-    counts = np.asarray([len(values) for values in by_day.values()], dtype="float64")
+    days = sorted(by_day)
+    totals = np.asarray([sum(by_day[day]) for day in days], dtype="float64")
+    counts = np.asarray([len(by_day[day]) for day in days], dtype="float64")
     n_days = int(totals.size)
     mean_bp = float(totals.sum() / counts.sum()) if counts.sum() > 0 else 0.0
+    block = min(int(block_days), n_days)
+    n_blocks = int(np.ceil(n_days / block))
     rng = np.random.default_rng(seed)
     means = np.empty(iters, dtype="float64")
     for index in range(iters):
-        pick = rng.integers(0, n_days, size=n_days)
-        total = float(totals[pick].sum())
-        count = float(counts[pick].sum())
+        starts = rng.integers(0, n_days - block + 1, size=n_blocks)
+        offsets = [
+            offset for start in starts.tolist() for offset in range(int(start), int(start) + block)
+        ]
+        picked = np.asarray(offsets[:n_days], dtype="int64")
+        total = float(totals[picked].sum())
+        count = float(counts[picked].sum())
         means[index] = total / count if count > 0 else 0.0
     return {
         "lower_bp": float(np.quantile(means, alpha / 2.0)),
@@ -208,6 +233,63 @@ def annualized_sharpe(returns: pd.Series) -> float:
         return 0.0
     std = float(returns.std(ddof=1))
     return float(returns.mean() / std * np.sqrt(365)) if std > 0.0 else 0.0
+
+
+def annualized_vol(returns: pd.Series) -> float:
+    """日收益年化波动 = 日收益标准差 × √365（docs/13 §7，选档条件 d 款使用）。"""
+    if returns.size < 2:
+        return 0.0
+    value = float(returns.std(ddof=1) * np.sqrt(365.0))
+    return value if np.isfinite(value) else 0.0
+
+
+def drawdown_probability(
+    returns: pd.Series,
+    *,
+    block_days: int,
+    iters: int,
+    seed: int,
+    horizon_days: int = 365,
+    threshold: float = 0.8,
+) -> float:
+    """移动块 bootstrap 模拟 1 年路径，返回“期内从峰值回撤达 `threshold`”的概率。
+
+    docs/13 §7 选档条件 b 款：用与全部 bootstrap 相同的 7 天移动块设置模拟 1 年路径，
+    统计路径内最大回撤 ≥ `threshold` 的比例。
+
+    Args:
+        returns: 拼接曲线的日收益（已按 UTC 日补齐）。
+        block_days: 块长（UTC 日）。
+        iters: 路径数。
+        seed: 随机种子。
+        horizon_days: 每条路径的天数（默认 365）。
+        threshold: 回撤阈值（0.8 = 80%，只防爆仓级损失）。
+
+    Returns:
+        概率（0~1）；输入为空或块长非正时返回 0.0。
+
+    Raises:
+        ValueError: 块长或路径长度非正（红线 12：不得静默退回逐日独立重抽）。
+    """
+    if block_days <= 0 or horizon_days <= 0:
+        raise ValueError(
+            f"回撤概率的块长与路径长度必须为正：block_days={block_days}, "
+            f"horizon_days={horizon_days}（docs/13 §7）"
+        )
+    array = np.asarray(returns, dtype="float64")
+    if array.size == 0:
+        return 0.0
+    block = min(int(block_days), int(array.size))
+    n_blocks = int(np.ceil(horizon_days / block))
+    rng = np.random.default_rng(seed)
+    starts = rng.integers(0, array.size - block + 1, size=(iters, n_blocks))
+    offsets = np.arange(block)
+    index = (starts[:, :, None] + offsets[None, None, :]).reshape(iters, n_blocks * block)
+    paths = array[index[:, :horizon_days]]
+    equity = np.cumprod(1.0 + paths, axis=1)
+    peak = np.maximum.accumulate(equity, axis=1)
+    drawdown = (peak - equity) / peak
+    return float(np.mean(drawdown.max(axis=1) >= threshold))
 
 
 def benchmark_daily_returns(result: RunResult) -> pd.Series:
@@ -276,6 +358,13 @@ def summarize(
     return {
         "annualized_sharpe": annualized,
         "daily_sharpe": result.daily_sharpe(),
+        "annualized_vol": annualized_vol(returns),
+        "drawdown_prob_80_1y": drawdown_probability(
+            returns,
+            block_days=bootstrap.block_days,
+            iters=bootstrap.iters,
+            seed=bootstrap.seed,
+        ),
         "realized_beta": beta,
         "alpha_sharpe": alpha_sharpe(returns, benchmark),
         "max_drawdown": max_drawdown(equity),
@@ -319,7 +408,13 @@ def summarize(
             iters=bootstrap.iters,
             seed=bootstrap.seed,
         ),
-        "trade_bp": bootstrap_trade_bp(result.trades, iters=bootstrap.iters, seed=bootstrap.seed),
+        "trade_bp": bootstrap_trade_bp(
+            result.trades,
+            iters=bootstrap.iters,
+            seed=bootstrap.seed,
+            block_days=bootstrap.block_days,
+        ),
         "deflated_sharpe": result.deflated(trial_sharpes),
         "risk_events": len(result.risk_events),
+        "cap_breaches": dict(result.cap_breaches),
     }
