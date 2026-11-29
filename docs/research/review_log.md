@@ -1080,7 +1080,7 @@ KeyError: 'YFIIUSDT'
 
 - 测试改动说明（红线 11）：未修改、未删除、未跳过任何既有断言。只做两处机械适配——`tests/live/test_shadow_execution_audit.py` 的 `_assert_runner` 补 `_sizing` / `_algo_ids` / `_engine_closed` 与 `_apply_shadow_fill` 回调多一个可选参数；`tests/live/test_runner_alignment.py` 的回调同样补一个带默认值的参数。
 - 质量命令（本地 Windows，Python 3.11.9）：`ruff format --check .` = 399 files already formatted；`ruff check .` = All checks passed；两组 `mypy` 通过（56 / 8 files）；`pytest -q tests/research tests/strategies tests/live` = 359 passed / 2 skipped；`pytest -q` = 1 failed / 968 passed / 3 skipped（唯一失败为本机无 CUDA 的既有 `test_pinned_cpu_placement`）。
-- 修复提交：`59ab83c`（`src/trade/live/{runner,store}.py`、`src/trade/research/engine.py`、`tests/live/`、`tests/research/`、`docs/07`、`docs/research/{review_log,progress_research,decisions,ledger}`）。
+- 修复提交：`b23000e`（`src/trade/live/{runner,store}.py`、`src/trade/research/engine.py`、`tests/live/`、`tests/research/`、`docs/07`、`docs/research/{review_log,progress_research,decisions,ledger}`）。
 
 ### 作废结果清理（红线 13 清单）
 
