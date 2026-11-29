@@ -1009,3 +1009,53 @@ KeyError: 'YFIIUSDT'
 - 遗留模块 `src/trade/live/orders.py` 的 `OrderManager`（SELL-only 止损、`CONTRACT_PRICE`、`newClientAlgoId`）与 `src/trade/live/engine.py` 的 `LiveEngine` 不在当前入口 `scripts/live_runner.py → trade.live.runner.Runner` 路径上（`decisions.md` 2026-11-24 已记录保留原因）；若将来复用需先按 `docs/07` §8 与 `docs/09` §3.2 修正。
 - 实盘巡检 `_reconcile_stops`（`runner.py:566-588`）只检查该币是否存在条件单，未核对方向、数量与触发价；陈旧或反向的条件单会被当成“已有止损”。需要先确认币安 `openAlgoOrders` 返回字段后再加校验。
 
+
+## 2026-11-29 10:05 UTC 执行层复核第二轮（D47~D53）与修复
+
+- 触发：使用者要求对执行层做审计与实证测试。范围：研究侧 `src/trade/research/{engine,portfolio,metrics}.py`、`src/trade/common/{sizing,costs,risk_rules}.py`；实盘侧 `src/trade/live/{execution,orders,stops,engine,runner,reconcile,store}.py`、`scripts/{live_runner,kill_switch,live_watchdog,portfolio_backtest}.py`。未修改风险包络数值；未读取任何未使用最终检验窗口（`final_windows` 全部 `unused`）的数据；未访问币安（本地未实现代理 / 隧道）；未启动 shadow / paper / live。
+- 复核对象：`HEAD = 9e2269a`（修复前）；`src/trade/research/`、`src/trade/live/`、`scripts/`、`tests/research/`、`tests/live/`、`docs/07`、`docs/13`。
+- 方法：逐文件读代码与 `docs/13` §3/§4/§7、`docs/07` §6~§9 逐条对照；每个缺陷先写复现测试并确认修复前失败，再修复后通过（新增 `tests/live/test_execution_audit.py`，`tests/research/test_execution_layer.py` 追加 2 项）。
+
+| 编号 | 状态 | 违反的条款 | 证据（修复前 file:line） | 影响 |
+| :--- | :--- | :--- | :--- | :--- |
+| D47 | CLOSED | 红线 7、`docs/07` §8 | `runner.py:964-979`（修复前）市价平仓后无条件 `self._stops.cancel_symbol(symbol)`，不查询持仓是否已清零 | 平仓单只部分成交或未生效时撤掉止损，形成“有仓位无止损”窗口 |
+| D48 | CLOSED | `docs/07` §7、§9（状态库与日报的已实现盈亏）、红线 4 | `runner.py:888-890`（修复前）用下单方向乘价差：平多头是 SELL（方向 −1），入场 100、出场 110、2 个单位记为 −20 | paper / live 的 `fills.realized_pnl`、`risk_state.realized_pnl` 与日报的已实现盈亏正负颠倒；影子盘本身正确，两侧数字不可比 |
+| D49 | CLOSED | 红线 7、`docs/07` §8 | `runner.py:960-962`（修复前）只捕获 `StopError`；`StopManager.ensure` 内 `place_algo_order` 抛 `ExchangeError`（超时 / 5xx）时异常冒到主循环，进程退出而仓位保留 | 止损挂不上的币要等 systemd 重启才处理，期间无止损 |
+| D50 | CLOSED | `docs/07` §6、§9（R5~R8 保留） | `runner.py:1223-1278`（修复前）`_patrol` 只持久化风控状态，从不调用 `RiskGuard.on_equity`；`on_equity` 只在调仓整点调用（`runner.py:644`） | 24h 调仓的策略，R6 / R8 最迟一天后才发现；研究与影子盘都是按小时判定 |
+| D52 | CLOSED | `docs/13` §4（下架 / 断档“单独统计次数与损失”） | `engine.py:880-892`（修复前）`_handle_gaps` 只 `self.forced += 1`，`RunResult` 没有损失字段 | 报告无法直接给出下架强平的损失，只能从 `trades` 手工过滤 |
+| D53 | CLOSED | `docs/13` §3 第 4 条（超出范围时只调整现有仓位名义） | `engine.py:789-792`（修复前）缩放系数取 `beta_abs_max ÷ 净敞口`：多头 1.20 倍、空头 0.95 倍（权益 1000）时把多头缩到 0.40 倍，净敞口变成 **−0.47** | 每日 β 检查把轻微偏多头缩成明显偏空头，并多付一次减仓成本；R1、R2、R4~R8、R10、R12 与 X0~X4 的中性路径都受影响 |
+| D51 | OPEN | `docs/07` §9（R7 连续止损暂停保留） | 只有影子盘调用 `record_exit`（`runner.py:1081`、`runner.py:1348`）；paper / live 的 `_persist_report` 不登记离场，也没有任何路径识别“止损已被触发” | paper / live 的 R7 连续止损暂停不会触发；补做需要保存每个持仓的 `clientAlgoId` 并在仓位消失时查询条件单状态，涉及状态库字段与 `docs/07` §10，是否在上线评估前补做由使用者决定 |
+
+处理方式（每个缺陷先写复现测试，修复前失败、修复后通过）：
+
+- D47：`_close_symbol` 下市价 `reduceOnly` 单后重新读取实际持仓，仍有持仓时保留条件单、写 error 事件并告警，只有确认清零才 `cancel_symbol`。复现测试：`test_平仓未确认清零前不撤止损`。
+- D48：`_persist_report` 用 `position_side = −下单方向` 计算已实现盈亏（reduceOnly 单方向恒与持仓相反）。复现测试：`test_平掉多头后已实现盈亏为正`（修复前 recorded = −20，修复后 +20）。
+- D49：`_sync_symbol_stop` 捕获 `Exception`（含 `ExchangeError` 与 `StopError`），告警后立即 `_close_symbol`。复现测试：`test_止损挂出抛交易所异常时立即平仓`（修复前异常冒到调用方、未平仓）。
+- D50：新增 `_halt_and_flatten`（R6/R8 → 告警 → 平掉全部持仓 → 写停机标志），调仓整点与 `_patrol` 共用；`_patrol` 先算权益再调 `RiskGuard.on_equity`。复现测试：`test_巡检每小时推进风控并在回撤停机时全平`（修复前 `halt_flags` 无记录）。
+- D52：`RunResult.forced_loss` 累加每笔 `delist` 交易的净盈亏，`metrics.summarize` 输出 `forced_loss`。复现测试：`test_下架强平同时统计次数与损失`（修复前 `AttributeError`）。
+- D53：新增 `_shrink_beta`，按“另一侧 β 名义 + `beta_abs_max` × 权益”反解较重一侧的目标名义；名义比调整之后再按 β 复检一次。复现测试：`test_每日中性调整把β缩到上限内而不是翻转方向`（修复前净敞口 −0.47，修复后 0.10）。
+- 文档：`docs/07` §6（巡检含推进 R5~R8）、§8（平仓确认清零后才撤止损；止损挂单异常即平仓）、§9（R5~R8 每个整点与调仓整点各判定一次）；`docs/13` §3 第 4 条（每日 β 缩小按目标名义反解、比率调整后复检）、§7（`forced_liquidations` / `forced_loss`）。
+- 测试改动说明（红线 11）：未修改、未删除、未跳过任何既有断言；只在 `tests/research/test_execution_layer.py` 末尾追加 2 个用例并补一个导入（`EXPOSURE_NEUTRAL`），新增 `tests/live/test_execution_audit.py`。
+
+质量命令（本地 Windows，Python 3.11.9）：
+
+- `ruff format --check .` = `399 files already formatted`；`ruff check .` = `All checks passed!`
+- `mypy --strict src/trade/common src/trade/backtest src/trade/live` = `Success: no issues found in 56 source files`；`mypy src/trade/dashboard` = `Success: no issues found in 8 source files`
+- `python -m pytest -q tests/research tests/strategies tests/live` = `351 passed, 2 skipped`
+- `python -m pytest -q` = `1 failed, 960 passed, 3 skipped`（唯一失败为本机无 CUDA 的既有 `tests/models/test_dataset.py::test_pinned_cpu_placement`，未修改任何测试）
+- 服务器最小规模运行：**未运行**。本地 `data/klines_1h` 为空目录（0 个币），按红线 9 不得在本地访问币安；本轮改动的研究侧代码只影响中性每日 β 调整与 `forced_loss` 字段，尚未在东京服务器上以新提交重跑 `--smoke-months`（原因见完成报告）。
+
+对既有结果的影响（需使用者决定）：
+
+- `engine.py` 与 `runner.py` 都在 `code_hash` 闭包内，`artifacts/reports/*/groups/` 的断点缓存已失效（`docs/13` §8）。
+- D53 只改变“持仓期间每日 00:00 的减仓路径”：不做每日调整的场景（空仓、单边、目标当日即平）不变；含中性持仓跨 UTC 日 00:00 的路径会得到不同仓位与成本。已完成判定的 X0~X4、R3、R1、R2 与运行中的 R4 都是旧代码产出；是否作废重跑按 0 号调度第五部分第 5 条 c 款由使用者决定，本次未重跑任何已判定轮次，也未读取任何未使用的最终检验窗口（红线 2）。
+- D47~D50 只影响 paper / live / shadow 的运行期行为与状态库数字，不影响研究期回测数字。
+- 修复提交：`9c5308e`（研究框架、实盘执行、`tests/`、`docs/07`、`docs/13` 的同一个提交）。
+
+仍为 OPEN（本次复核确认仍未修复，需使用者决定）：
+
+- D44：`runner.py:681-692` 调 `plan_positions` 仍未传 `held` / `held_notional`，实盘 / 影子盘按“全部目标都是新仓”重算名义；最终组合仍在上限内，但换手与成本与研究会系统性不同。
+- D45：影子盘未计资金费、未模拟下架 / 断档强平与 1% 惩罚、未模拟逐仓强平、未记录决策时刻盘口。
+- D51：见上表。
+- 观察项（未登记为缺陷）：`engine._book_state` 的保证金用“入场名义 ÷ 杠杆”，`docs/13` §3 第 6 条写“总名义 ÷ 杠杆”（盯市名义）；两者只在价格大幅上涨时不同，且只影响 `cap_breaches["margin"]` 这个诊断计数，实际开仓上限仍按盯市名义校验。
+

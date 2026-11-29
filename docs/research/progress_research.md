@@ -223,6 +223,19 @@
 ## X2
 
 - 启动 2026-11-27 17:46 UTC（`HEAD = c62626e`），结束 18:47 UTC（约 1 小时 1 分，含 20 个种子的 shuffle）。
+
+
+## 执行层复核第二轮（2026-11-29，D47~D53）
+
+- 复核对象：`HEAD = 9e2269a`（修复前）的研究侧 `engine.py` / `portfolio.py` / `metrics.py`、`trade.common.{sizing,costs,risk_rules}`、实盘侧 `trade.live.{runner,execution,stops,reconcile,store,riskguard,killswitch}`、`scripts.{live_runner,kill_switch,live_watchdog,portfolio_backtest}`。未改风险包络，未读未使用最终检验窗口数据，未访问币安，未启动 shadow / paper / live。
+- 新增缺陷 D47~D53（D51 仍 OPEN），全部先写复现测试确认修复前失败：
+  - D47 平仓未确认清零即撤止损；D48 paper / live 已实现盈亏符号相反；D49 挂止损抛交易所异常时进程退出且仓位无止损；D50 巡检未推进 R5~R8；D52 下架强平未统计损失；D53 每日 β 调整过度减仓并把敞口翻到反方向（−0.47）。
+  - D51（OPEN）：paper / live 无法识别“止损被触发”，R7 连续止损暂停不生效，需使用者决定是否补做（涉及状态库字段）。
+- 修复提交 `9c5308e`；新增 `tests/live/test_execution_audit.py`（5 项），`tests/research/test_execution_layer.py` 追加 2 项。
+- 质量命令：`ruff format --check .` 399 files；`ruff check .` 通过；两组 mypy 通过；`pytest -q tests/research tests/strategies tests/live` = 351 passed / 2 skipped；`pytest -q` = 1 failed（本机无 CUDA 的既有 `test_pinned_cpu_placement`）/ 960 passed / 3 skipped。
+- 最小规模运行：未运行。本地 `data/klines_1h` 为空，按红线 9 不在本地访问币安，也未在东京服务器重跑 `--smoke-months`（本轮研究侧改动只影响中性每日 β 调整与新增的 `forced_loss` 字段，缺少真实数据无法给出数字）。
+- 对既有判定的影响：`code_hash` 变化使 `artifacts/reports/*/groups/` 缓存失效；D53 只改变中性持仓跨 UTC 日 00:00 的减仓路径。X0~X4、R3、R1、R2 与服务器上的 R4 均为旧代码产出，是否作废重跑由使用者决定（未重跑任何已判定轮次）。
+
 - 结果（信号口径 10,000 USDT）：选中参数随折为 L3/K5（前两折）与 L3/K3（后三折），拼接曲线年化夏普
   **+0.1522**、净 **+4.31%**、复合月化 +0.0783%、最大回撤 37.60%、最长水下 1,083 天、最差月 −18.32%、
   最差单周 −7.33%；交易 1,926 笔、换手 410.0、成本 2,050.13（成本/毛收益 1.476）、资金费 **−1,010.55**
