@@ -963,7 +963,7 @@ KeyError: 'YFIIUSDT'
 
 - 触发：使用者要求对执行层做审计与实证测试。范围：研究侧 `src/trade/research/{engine,portfolio,metrics}.py`、`src/trade/common/{sizing,costs,risk_rules}.py`；实盘侧 `src/trade/live/{execution,orders,stops,engine,runner,reconcile,store}.py`；入口 `scripts/{portfolio_backtest,live_runner,kill_switch,live_watchdog}.py`。未修改风险包络数值，未读取任何未使用最终检验窗口的数据，未访问币安（本地无代理/隧道），未启动 shadow / paper / live。
 - 复核对象（修复前）：`HEAD = 80a6ffe0cf492adb8d18cd2cea804dbf9f412dd0`；`src/trade/research/`、`src/trade/live/`、`scripts/`、`tests/research/`、`tests/live/`、`docs/07`、`docs/13` 均为 `80a6ffe`。
-- 复核方法：逐文件读代码与 `docs/13` §3/§4/§7、`docs/07` 逐条对照；用 `tests/research/helpers.py` 的手工 fixture 复现；新增 3 个测试文件（研究 14 项、实盘执行 6 项、文档一致性 3 项）。修复前先运行，确认失败。
+- 复核方法：逐文件读代码与 `docs/13` §3/§4/§7、`docs/07` 逐条对照；用 `tests/research/helpers.py` 的手工 fixture 复现；新增 3 个测试文件（研究 16 项、实盘执行 6 项、文档一致性 3 项）。修复前先运行，确认失败。
 
 | 编号 | 状态 | 违反的条款 | 证据（修复前 file:line） | 影响 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -973,6 +973,7 @@ KeyError: 'YFIIUSDT'
 | D41 | CLOSED | `docs/13` §4（逐仓保证金 = 入场名义 ÷ leverage） | `engine.py:852-853` 部分减仓后只缩小 `qty/notional`，`Position.margin`（`engine.py:735` 强平损失）仍按原始名义 | 中性策略每日 β/多空比调整减仓后，若之后被强平，损失按已释放的保证金计，权益被高估亏损 |
 | D42 | CLOSED | `docs/13` §3 第 1 条（模式 A 权重固定为 1，不再叠加波动缩放） | `portfolio.py:407` `notional = result.notional × target.weight` | R8 的 `fixed_risk` 6 组被 `min(1, target_annual_vol/σ_hat)` 额外缩小，与预登记网格的“模式 A”定义不符；R1~R7/R9/R10 权重均为 1，不受影响；R8 尚未运行 |
 | D43 | CLOSED | 红线 7、`docs/07` §8/§11/§12（文档与实现必须一致） | `docs/07:83` 写“触发价 = 持仓均价”而代码用决策时刻已收盘标记价格；`docs/07:122` 停机顺序把“撤全部条件单”写在“平仓”之前（照做会造成有仓位无止损）；`docs/07:130` 看门狗写“1 小时”而实现为 24 小时（`scripts/live_watchdog.py:29`） | 按文档操作会违反红线 7；看门狗冷却口径不一致 |
+| D46 | CLOSED | `docs/13` §3 模式 B、红线 12 | `engine.py:930-940`（修复前）在“反向先平旧仓”之前计算 `held_book`：已平掉的币仍留在 `held_notional`，但 `held` 已无该币方向，`_solve_vol_scale` 抛 `ValueError: ... 已持仓 1000PEPEUSDT 缺少方向`（服务器 `--smoke-months 3 --smoke-sizing-mode vol_target` 实测） | 模式 B 在方向反转时整轮崩溃；`fixed_risk` 也会因 `held_notional` 多算已平仓币而过度缩小新建仓位（同一 3 个月 smoke：修复前 136/130 笔、修复后 152/139 笔）。已完成轮次都是旧代码产出，重跑会崩溃或得到不同数字 |
 
 
 处理方式（每个缺陷先写复现测试，修复后通过）：
@@ -983,19 +984,22 @@ KeyError: 'YFIIUSDT'
 - D41：`_reduce` 更新 `position.margin = position.notional ÷ leverage`。复现测试：`test_部分减仓后强平只损失剩余保证金`。
 - D42：模式 A 不再乘 `target.weight`（仅保留“权重 ≤ 0 丢弃”）。复现测试：`test_模式A名义不乘策略权重`。
 - D43：只改文档，使其描述当前真实行为且符合红线 7：`docs/07` §8 止损触发价改为“决策时刻已收盘的标记价格（缺标记价格退回持仓均价并告警）”；§11 停机顺序改为“写停机标志 → 停实例并确认 → 撤普通挂单 → 平仓到零 → 撤条件单 → 删心跳”；§12 冷却改为 24 小时。复现测试：`tests/live/test_docs_live_consistency.py`（3 项，修复前全部失败）。
+- D46：`_maybe_decide_and_execute` 在“反向先平旧仓”之后重算 `held` 与 `held_book`（盯市名义），已平掉的币不再进入组合层；复现测试 `test_模式B方向反转时不因已平仓的旧持仓缺少方向而报错`（修复前同 `ValueError`，修复后 16 小时路径正常）。
 - 测试文件改动说明（红线 11）：`tests/live/test_runner_alignment.py` 只把影子盘待成交元组从 3 项改为 4 项并补 `_mark_fallback=0` 初始化，断言未改；未删除、未跳过、未放宽任何测试。
 
 质量命令（本地 Windows，Python 3.13）：
 
 - `ruff format --check .` = `398 files already formatted`；`ruff check .` = `All checks passed!`
 - `mypy --strict src/trade/common src/trade/backtest src/trade/live` = `Success: no issues found in 56 source files`；`mypy src/trade/dashboard` = `Success: no issues found in 8 source files`
-- `pytest -q tests/research tests/strategies tests/live` = `343 passed, 2 skipped`
-- `pytest -q` = `1 failed, 952 passed, 3 skipped`（唯一失败为本机无 CUDA 的既有 `tests/models/test_dataset.py::test_pinned_cpu_placement`，未修改任何测试）
+- `pytest -q tests/research tests/strategies tests/live` = `344 passed, 2 skipped`
+- `pytest -q` = `1 failed, 953 passed, 3 skipped`（唯一失败为本机无 CUDA 的既有 `tests/models/test_dataset.py::test_pinned_cpu_placement`，未修改任何测试）
+- 服务器最小规模运行（东京临时 worktree `/tmp/audit_402797e`，HEAD `63c0947`，临时 ledger 2025-07-01~2026-07-31、`configs/strategies/round_R3.yaml`，3 个月）：`fixed_risk` 修复前 136/130 笔（信号/执行）、修复后 152/139 笔；`vol_target` 修复前因 D46 崩溃、修复后 148/124 笔。输出 `/tmp/audit_402797e/artifacts/reports/smoke/20261129T083334Z.json` 与 `20261129T083633Z.json`（服务器临时目录，未提交）。未访问币安、未改变服务器 `~/trade` 工作树与 R4 进程。
 
 对既有结果的影响（需使用者决定）：
 
 - `engine.py` 与 `portfolio.py` 在代码闭包内，`code_hash` 已变化：`artifacts/reports/*/groups/` 的断点缓存全部失效（`docs/13` §8）。已完成判定的 X0~X4、R3、R1、R2 与运行中的 R4 都是旧代码产出。
 - D41（减仓后保证金）只在“每日中性调整减仓、之后又被强平”的路径上改变数字；D42（模式 A 权重）只影响 R8（尚未运行），对 X0~X4、R3、R1、R2 无影响。但按 0 号调度第五部分第 5 条 c 款，判定是否作废重跑由使用者决定；本次未重跑任何已判定轮次，也未读取任何未使用的最终检验窗口（红线 2）。
+- D46 修复的是方向反转时 `held_book` 多算已平仓币（B 崩溃、A 仓位偏小）：已完成轮次（X0~X4、R3、R1、R2）都是旧代码产出；新代码重跑这些轮次会走修复后的分支，是否重跑仍由使用者决定。
 - 服务器 R4 仍在旧 `code_hash` 上运行；同步新代码后其结果不能与新口径混用。
 
 残余问题（未修复，登记为 OPEN，需使用者决定）：

@@ -928,16 +928,6 @@ class Engine:
         if view.now_ms < self.run_start_ms:
             return
         held = {symbol: position.side for symbol, position in self.positions.items()}
-        # 已持仓按决策时刻已收盘的收盘价重估名义（docs/13 §3：上限按盯市名义校验，红线 1：
-        # 只用 open_time < ts 的价格）；取不到价格时退回该仓位的入场名义并计入 mark_fallback
-        held_book: dict[str, float] = {}
-        for symbol, position in self.positions.items():
-            price = self._price_at(symbol, ts - HOUR_MS)
-            if price is None or price <= 0.0:
-                held_book[symbol] = position.notional
-                self.mark_fallback += 1
-            else:
-                held_book[symbol] = position.qty * price
         decision = self.strategy.decide(view, held)
         targets: list[Target] = list(decision.targets)
         if self.options.long_only:
@@ -961,6 +951,17 @@ class Engine:
         ]:
             self._close(self.positions[symbol], ts, "rebalance", use_open=True)
         held = {symbol: position.side for symbol, position in self.positions.items()}
+        # 已持仓按决策时刻已收盘的收盘价重估名义（docs/13 §3：上限按盯市名义校验，红线 1：
+        # 只用 open_time < ts 的价格）；取不到价格时退回该仓位的入场名义并计入 mark_fallback。
+        # 必须在上面的“反向先平旧仓”之后重算：已平掉的币不得继续留在 held_book 里。
+        held_book: dict[str, float] = {}
+        for symbol, position in self.positions.items():
+            price = self._price_at(symbol, ts - HOUR_MS)
+            if price is None or price <= 0.0:
+                held_book[symbol] = position.notional
+                self.mark_fallback += 1
+            else:
+                held_book[symbol] = position.qty * price
         blocked = {symbol for symbol, until in self.cooldown.items() if until > ts}
         used_margin = sum(p.notional for p in self.positions.values()) / float(
             self.sizing_cfg.leverage

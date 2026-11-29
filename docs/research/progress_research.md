@@ -1,14 +1,15 @@
 # 研究循环进度（1 号自动研究循环）
 
-## 2026-11-29 07:57 UTC / 15:57 中国时间：执行层审计与修复（D38~D43）
+## 2026-11-29 07:57 UTC / 15:57 中国时间：执行层审计与修复（D38~D43、D46）
 
-- 本次不是轮次执行，是使用者要求的执行层审计：读 `docs/13` §3/§4/§7、`docs/07` 与执行层全部文件，新增 23 项复现/回归测试
-  （`tests/research/test_execution_layer.py` 14、`tests/live/test_shadow_execution_audit.py` 6、
-  `tests/live/test_docs_live_consistency.py` 3），修复 D38~D43（影子盘止损把距离当价格、执行异常不补止损、
-  影子盘成本口径另写一份、部分减仓后保证金不重估、模式 A 乘策略权重、docs/07 与红线 7 不一致）。
+- 本次不是轮次执行，是使用者要求的执行层审计：读 `docs/13` §3/§4/§7、`docs/07` 与执行层全部文件，新增 25 项复现/回归测试
+  （`tests/research/test_execution_layer.py` 16、`tests/live/test_shadow_execution_audit.py` 6、
+  `tests/live/test_docs_live_consistency.py` 3），修复 D38~D43、D46（影子盘止损把距离当价格、执行异常不补止损、
+  影子盘成本口径另写一份、部分减仓后保证金不重估、模式 A 乘策略权重、docs/07 与红线 7 不一致、模式 B 方向反转崩溃、模式 A 仓位偏小）。
 - 质量命令：`ruff format --check .` = 398 files、`ruff check .` 通过；两组 `mypy` 通过；
-  `pytest -q tests/research tests/strategies tests/live` = `343 passed, 2 skipped`；
-  `pytest -q` = `1 failed, 952 passed, 3 skipped`（唯一失败为本机无 CUDA 的既有测试，未改测试）。
+  `pytest -q tests/research tests/strategies tests/live` = `344 passed, 2 skipped`；
+  `pytest -q` = `1 failed, 953 passed, 3 skipped`（唯一失败为本机无 CUDA 的既有测试，未改测试）。
+- 服务器最小规模运行（东京，临时 worktree `/tmp/audit_402797e`，HEAD `63c0947`，临时 ledger 2025-07-01~2026-07-31、`configs/strategies/round_R3.yaml`，3 个月）：`vol_target` 在修复前因 D46 崩溃，修复后成功（148 / 124 笔）；`fixed_risk` 在修复前为 136 / 130 笔、修复后为 152 / 139 笔。未访问币安、未改变服务器 `~/trade` 工作树与 R4 进程。
 - 研究代码（`engine.py`、`portfolio.py`）已变化 → `code_hash` 失效，X0~X4、R3、R1、R2 与运行中的 R4 均为旧口径；
   按 0 号第五部分第 5 条 c 款，判定是否作废重跑由使用者决定，本次未重跑、未读取未使用的最终检验窗口。
 - 未修复的 OPEN 项：D44（实盘/影子盘调仓把全部目标当新仓，与研究“已持仓保留入场名义”不同）、

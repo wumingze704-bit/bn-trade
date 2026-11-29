@@ -16,6 +16,7 @@ import pytest
 from tests.research.helpers import (
     START_MS,
     make_bars,
+    make_daily_returns_bars,
     make_market,
     make_research_config,
 )
@@ -400,6 +401,38 @@ def test_决策时刻之后的行情改写不影响之前的成交与权益() ->
     assert len(before) == len(after)
     for left, right in zip(before, after, strict=True):
         assert left == right
+
+
+def test_模式B方向反转时不因已平仓的旧持仓缺少方向而报错() -> None:
+    """模式 B：同一根 K 线先平旧仓再开反向仓时，已平仓的币不得留在 held_book（红线 12）。"""
+
+    class Flip:
+        name = "test_flip_vol"
+        exposure = EXPOSURE_DIRECTIONAL
+        rebalance_hours = 8
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def decide(self, view: View, held: Mapping[str, int]) -> Decision:
+            if view.close("AAAUSDT") is None:
+                return Decision((), EXPOSURE_DIRECTIONAL)
+            self.calls += 1
+            side = 1 if self.calls == 1 else -1
+            return Decision((Target("AAAUSDT", side, 0.03),), EXPOSURE_DIRECTIONAL)
+
+    market = make_market(symbols=("AAAUSDT", "BBBUSDT"), n=200)
+    rng = np.random.default_rng(7)
+    for index, symbol in enumerate(("AAAUSDT", "BBBUSDT", "BTCUSDT")):
+        values = rng.normal(0.0, 0.02 + 0.01 * index, 60)
+        values -= values.mean()
+        market.daily[symbol] = make_daily_returns_bars(symbol, values)
+    start = START_MS + 72 * HOUR_MS
+    engine = _engine(market, Flip(), sizing=_sizing(sizing_mode="vol_target", target_vol=0.20))
+    result = engine.run(start, start + 16 * HOUR_MS)
+    assert result.trades
+    sides = {trade.side for trade in result.trades}
+    assert sides == {1, -1}
 
 
 def test_部分减仓后强平只损失剩余保证金() -> None:
