@@ -1,5 +1,19 @@
 # 研究循环进度（1 号自动研究循环）
 
+## 当前状态（2026-11-29 00:40 UTC）：R1 判定 failed，启动 R2
+
+- R1（`xs_momentum_ls`，中性，24 组）已在服务器 `HEAD = d1404f5` 上跑完并判定 `failed`
+  （信号口径夏普 −1.0573、净 −47.45%、5 折 1 折为正、四档 500 USDT 净收益均 < 0），详见 `rounds/R1.md`；
+  `trials_used` 36 → 60，`EXPERIMENTS.log` = 60 条 `kind=tuning` + 28 条 `kind=exec`。
+- 前置复核：`review_log.md` 2026-11-29 00:32 UTC（无新缺陷、无 OPEN 项；§8 全部通过，唯一失败为本机无 CUDA
+  的既有测试）。
+- 下一轮 R2（`configs/strategies/round_R2.yaml`，12 组 = 6 组 `{lookback_days, top_k}` × `{A, B}`，
+  中性、8 小时调仓）。本轮启动信息见下一节；等进程结束后：读 `artifacts/reports/R2/grid.json` 与
+  `EXPERIMENTS.log`（预期新增 12 条 `kind=tuning` + 4 条 `kind=exec`）→ 按 1 号第七部分在 `rounds/R2.md`
+  写结果与判定 → `ledger` 的 R2 行改为 `failed` / `qualified` 并把 `trials_used` 加 12（60 → 72）→ 提交推送
+  → 按第八部分顺序继续 R4。
+
+
 ## 当前状态（2026-11-28 14:50 UTC）：R1 第二次运行崩溃 → D28 修复并重启
 
 - R1 第二次运行（服务器 `HEAD = e90711e`，2026-11-28 10:16 UTC 启动）在 14:16 UTC 崩溃：

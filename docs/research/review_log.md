@@ -802,3 +802,45 @@ KeyError: 'YFIIUSDT'
 由断档规则强制平仓（结果文件 `artifacts/reports/smoke/r1_gap_check_20261128*.json`，不写 `EXPERIMENTS.log`）。
 其余对象未发现新缺陷，结论：**前置复核通过（D28 已修复）**，
 按第四部分第 8 条 a 款执行 1 号，继续 R1。
+
+## 2026-11-29 00:32 UTC 前置复核（执行 1 号之前，对象为 R1 结果与研究框架）
+
+- 会话级一致性（第五部分第 1 条）：`ledger.trials_used = 36` = Σ rounds[].trials（X0 2 + X1 6 + X2 4 + X3 4 +
+  X4 4 + R3 16）+ 冻结仓位选择的试验 0 = 36；服务器 `artifacts/reports/EXPERIMENTS.log` 现有 60 条 `kind=tuning`
+  + 28 条 `kind=exec`。差额 24 条 `kind=tuning` 是 R1 在上一会话结束后才跑完并登记的（上一会话结束时 R1 仍在运行、
+  `progress_research.md` 已写明“等进程结束再写判定”），不是总账错误；本次先按原始输出补写 R1 判定并把
+  `trials_used` 改为 60（36 + 24），之后两者一致。
+- 复核对象与最新提交哈希（`git log -1 --format=%h -- <路径>`）：`src/trade/research/` `09a3747`、
+  `src/trade/strategies/` `edcaafd`、`scripts/portfolio_backtest.py` `09a3747`、`configs/research.yaml` `d891327`、
+  `configs/sizing_research.yaml` `d891327`、`configs/strategies/` `64dc8f7`、`tests/research/` `09a3747`、
+  `docs/13-研究框架.md` `09a3747`。
+- 逐项结论：
+  - 1 号第五部分 B 第 1~15 条（含 a~n 款）：上述对象的最新提交与 2026-11-28 14:50 UTC 复核相同
+    （`git diff --name-only c62626e..HEAD -- src scripts configs tests deploy` 只有 D26/D27/D28 涉及的
+    `engine.py`、`metrics.py`、`pipeline.py`、`portfolio_backtest.py`、`tests/research/test_engine.py`，
+    均已在 10:55 与 14:50 UTC 两节逐条复核）→ **符合**，沿用该次结论。
+  - 第五部分 B 第 14 条结果可信度测试（含 h 款口径回归与第 15 条 a~n 款复现测试）：
+    `python -m pytest -q tests/research tests/strategies` = **117 passed** → **符合**。
+  - 服务器代码与本地一致：服务器 `git rev-parse HEAD` = `d1404f5`；本地 `git diff --name-only d1404f5..HEAD`
+    只有 `docs/research/progress_research.md`（R1 启动记录）→ 代码树一致 **符合**。R1 在服务器
+    `HEAD = d1404f5` 上运行（2026-11-28 15:19 UTC 启动、22:02 UTC 结束）。
+  - R1 数字与原始输出逐值核对（`artifacts/reports/R1/grid.json`、`EXPERIMENTS.log`）：选中参数 5 折为
+    L7/K3/8h/B、L7/K3/8h/B、L7/K3/8h/B、L7/K3/24h/B、L14/K3/8h/B；拼接曲线年化夏普 −1.0573、净 −47.45%、
+    复合月化 −1.186%、最大回撤 55.07%、最长水下 1,609 天、最差月 −7.47%、最差单周 −4.01%；交易 7,407、
+    换手 389.7、成本 1,948.74（占毛收益 0.691）、资金费 +10.87、多头毛 −3,085.43、空头毛 +264.93、
+    多空价差毛收益 −2,820.50、实现 β 0.0157、alpha 夏普 −1.0888、DSR 5.72e-06（含旧记录敏感性 9.37e-07）、
+    bootstrap 90% [−0.000619, −0.000109]、分折净收益 −19.76% / −2.32% / −22.72% / −20.36% / +8.94%、
+    cost2x −62.01%、delay1 夏普 −0.6783、shuffle 20 个种子 −4.6033 ~ −6.2456、四档 500 USDT 夏普
+    −0.898 / −1.044 / −1.004 / −1.656 与 `dropped_min_notional` 1,310/9,521、1,005/9,257、1,250/9,461、
+    3,501/11,365 → 与 `rounds/R1.md` 一致。
+  - 1 号第七部分第 5 条判定实现：`grid.json` 的 `checks` 逐项与 `pipeline._checks` 的阈值
+    （0.8 / 3 折 / bootstrap 下限 / DSR 0.50 / cost2x / delay1 +0.30 / i 款 25% 与 60% / j 款 β 0.30 与
+    alpha 0.6）一致；`qualified_exec_tiers = []`、`shuffle_all_below_base = true`、
+    `beta_abs_le_030 = true`，其余 9 项为 false → **符合**，判定 `failed`。
+  - §8 质量命令（本次运行）：`ruff format --check .` = 394 files already formatted；`ruff check .` =
+    All checks passed；`mypy --strict src/trade/common src/trade/backtest src/trade/live` = 56 files 通过；
+    `mypy src/trade/dashboard` = 8 files 通过；`pytest -q` = `1 failed, 914 passed, 3 skipped`（唯一失败为
+    本机无 CUDA 的既有 `tests/models/test_dataset.py::test_pinned_cpu_placement`，未修改任何测试）。
+- 未发现新缺陷，`review_log.md` 无 OPEN 项。结论：**前置复核全部符合**，按第四部分第 8 条 a 款执行 1 号
+  （先写 R1 判定，再按第八部分顺序启动 R2）。
+
