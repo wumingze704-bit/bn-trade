@@ -417,4 +417,5 @@ def summarize(
         "deflated_sharpe": result.deflated(trial_sharpes),
         "risk_events": len(result.risk_events),
         "cap_breaches": dict(result.cap_breaches),
+        "cap_peak": dict(result.cap_peak),
     }

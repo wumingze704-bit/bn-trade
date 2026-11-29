@@ -144,6 +144,8 @@ class RunResult:
     # 组合上限越界的小时数（symbol → 次数）：max_positions / total_notional / margin /
     # net_exposure。用于事后核对风险包络是否被守住（docs/13 §3 第 5、6 条）。
     cap_breaches: dict[str, int] = field(default_factory=dict)
+    # 同一批上限的“最大观测值 ÷ 上限”（1.0 表示正好到上限），用于区分轻微漂移与严重越界。
+    cap_peak: dict[str, float] = field(default_factory=dict)
     segments: list[str] = field(default_factory=list)
     params: dict[str, float] = field(default_factory=dict)
     # BTCUSDT 日线（β 与 alpha 夏普的基准，docs/13 §7）
@@ -310,6 +312,7 @@ class Engine:
             liquidations=self.liquidations,
             liquidation_loss=self.liquidation_loss,
             cap_breaches=dict(self.cap_breaches),
+            cap_peak=dict(self.cap_peak),
             segments=labels,
             benchmark_ts=benchmark_ts,
             benchmark_close=benchmark_close,
@@ -356,6 +359,7 @@ class Engine:
         self.net_exposure: list[float] = []
         self.risk_events: list[str] = []
         self.cap_breaches: dict[str, int] = {}
+        self.cap_peak: dict[str, float] = {}
         self.rng = np.random.default_rng(self.seed)
         self.risk = RiskState(peak_equity=initial_equity)
         self.last_funding_ts = self.run_start_ms
@@ -403,7 +407,8 @@ class Engine:
 
         Returns:
             (净敞口比例, 本小时越界的上限名列表)。上限名取 `max_positions` /
-            `total_notional` / `margin` / `net_exposure`。
+            `total_notional` / `margin` / `net_exposure`；同时把各上限的“观测值 ÷ 上限”
+            更新到 `self.cap_peak`（1.0 = 正好到上限）。
 
         Raises:
             ValueError: 持仓币在 `ts` 之前没有任何可用收盘价（红线 12）。
@@ -433,6 +438,15 @@ class Engine:
             breaches.append("margin")
         if abs(net) > self.portfolio_cfg.net_exposure_cap * equity:
             breaches.append("net_exposure")
+        observed = {
+            "max_positions": len(self.positions) / float(self.portfolio_cfg.max_positions),
+            "total_notional": gross / (self.portfolio_cfg.total_notional_cap * equity),
+            "margin": margin / (self.portfolio_cfg.margin_cap * equity),
+            "net_exposure": abs(net) / (self.portfolio_cfg.net_exposure_cap * equity),
+        }
+        for name, ratio in observed.items():
+            if np.isfinite(ratio):
+                self.cap_peak[name] = max(self.cap_peak.get(name, 0.0), float(ratio))
         return net / equity, breaches
 
     def _open(self, planned: PlannedPosition, ts: int, equity: float) -> None:
@@ -911,7 +925,16 @@ class Engine:
         if view.now_ms < self.run_start_ms:
             return
         held = {symbol: position.side for symbol, position in self.positions.items()}
-        held_book = {symbol: position.notional for symbol, position in self.positions.items()}
+        # 已持仓按决策时刻已收盘的收盘价重估名义（docs/13 §3：上限按盯市名义校验，红线 1：
+        # 只用 open_time < ts 的价格）；取不到价格时退回该仓位的入场名义并计入 mark_fallback
+        held_book: dict[str, float] = {}
+        for symbol, position in self.positions.items():
+            price = self._price_at(symbol, ts - HOUR_MS)
+            if price is None or price <= 0.0:
+                held_book[symbol] = position.notional
+                self.mark_fallback += 1
+            else:
+                held_book[symbol] = position.qty * price
         decision = self.strategy.decide(view, held)
         targets: list[Target] = list(decision.targets)
         if self.options.long_only:

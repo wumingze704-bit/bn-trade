@@ -302,6 +302,21 @@ def test_资金费结算价不用决策时刻之后的价格() -> None:
     assert trade.funding != pytest.approx(quantity * 200.0 * 0.001 * 8, rel=1e-9)
 
 
+class TwoSymbolsLong:
+    """测试用：每个调仓时刻做多 AAAUSDT 与 BBBUSDT（24 小时调仓）。"""
+
+    name = "test_two_symbols_long"
+    exposure = EXPOSURE_DIRECTIONAL
+    rebalance_hours = 24
+
+    def decide(self, view: View, held: Mapping[str, int]) -> Decision:
+        if view.close("AAAUSDT") is None:
+            return Decision((), EXPOSURE_DIRECTIONAL)
+        return Decision(
+            (Target("AAAUSDT", 1, 0.05), Target("BBBUSDT", 1, 0.05)), EXPOSURE_DIRECTIONAL
+        )
+
+
 class TwoThenLongOnly:
     """测试用：先同时做多与做空，之后只给多头目标（中性策略只剩一侧）。"""
 
@@ -402,6 +417,41 @@ def test_组合上限越界按小时计数() -> None:
     assert "margin" in breaches
     assert "net_exposure" in breaches
     assert net_ratio > 1.5
+    # 越界幅度也要记录（区分轻微漂移与严重越界）
+    assert engine.cap_peak["total_notional"] == pytest.approx(4_800.0 / 3_000.0, rel=1e-12)
+    assert engine.cap_peak["margin"] == pytest.approx(960.0 / 950.0, rel=1e-12)
+
+
+def test_已持仓按盯市名义计入上限(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D37：已持仓的名义按决策时刻已收盘价格重估，不用入场名义（漂移后上限不失效）。"""
+    from trade.research import engine as engine_module
+
+    market = make_market(symbols=("AAAUSDT", "BBBUSDT"), n=60, history_days=1)
+    market.hourly["AAAUSDT"] = _jump_bars(
+        "AAAUSDT", n=60 + 24, start_ms=START_MS - DAY_MS, jump_index=24 + 8
+    )
+    original = engine_module.plan_positions
+    record: list[tuple[int, float, float]] = []
+
+    def spy(*args, **kwargs):  # type: ignore[no-untyped-def]
+        planned, stats = original(*args, **kwargs)
+        record.append(
+            (len(kwargs.get("held") or {}), float(stats.held_notional), float(stats.long_notional))
+        )
+        return planned, stats
+
+    monkeypatch.setattr("trade.research.engine.plan_positions", spy)
+    engine = _engine(market, TwoSymbolsLong())
+    engine.run(START_MS, START_MS + 30 * HOUR_MS)
+    assert len(record) >= 2
+    first_held, first_held_notional, first_entry_notional = record[0]
+    assert (first_held, first_held_notional) == (0, 0.0)
+    assert first_entry_notional > 0.0
+    second_held, second_held_notional, _ = record[1]
+    assert second_held == 2
+    # AAAUSDT 已翻倍：已持仓名义约为入场名义的 1.5 倍（AAA 2 倍 + BBB 1 倍）
+    assert second_held_notional > 1.35 * first_entry_notional
+    assert second_held_notional < 1.65 * first_entry_notional
 
 
 def test_选档指标含实现波动与一年回撤概率() -> None:

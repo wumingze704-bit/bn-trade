@@ -1237,6 +1237,7 @@ def _block_metrics(result: RunResult, bootstrap: BootstrapConfig) -> dict[str, f
         "neutral_skipped": float(result.neutral_skipped),
         "risk_events": float(len(result.risk_events)),
         "cap_breach_hours": float(sum(result.cap_breaches.values())),
+        "cap_breach_max_ratio": max(result.cap_peak.values()) if result.cap_peak else 0.0,
     }
 
 
