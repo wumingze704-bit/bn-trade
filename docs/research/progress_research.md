@@ -392,3 +392,16 @@
 - 结果与诊断全文见 `rounds/X0.md`；`grid.json` 的 `code_hash 77eed9e4…`、`data_hash c847434d…`、
   `config_hash 32a9a2d2…`。
 
+
+## R3（重跑，2026-11-29 23:20 UTC 启动）
+
+- 前置复核：见 `review_log.md` 2026-11-29 23:19 UTC（研究框架与 R3 网格，结论符合；B 第 14 条可信度测试
+  `pytest -q tests/research tests/strategies` = 152 passed）。
+- 服务器 `~/trade` HEAD = `fb422fd889ead89b70d1de6e0f1dbc13a90f26bf`（与本地一致，bundle 同步；`data/history/manifest.json`
+  SHA256 同步前后均为 `bcb2dca3…`）。
+- 命令：`~/trade-venv/bin/python -u scripts/portfolio_backtest.py --grid configs/strategies/round_R3.yaml`
+  （tmux 会话 `R3`，`nice -n 10`）；日志 `artifacts/reports/R3.log`（旧的作废运行另存 `R3_void_20261128.log`），
+  结果 `artifacts/reports/R3/grid.json`、逐组 `artifacts/reports/R3/groups/`。
+- 起点状态：`trials_used = 104`；本轮 16 组（8 组参数 × {fixed_risk, vol_target}）+ 选中参数的 20 个种子 shuffle。
+- 进度：2026-11-29 23:56 UTC 仍在第 1 组（进程 99% CPU、RSS 1.08 GB）；每组完成即写入 `groups/`，中断后可按哈希断点续跑。
+
