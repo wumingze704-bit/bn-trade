@@ -1248,3 +1248,15 @@ KeyError: 'YFIIUSDT'
 - 1 号第七部分第 5 条判定项与 `pipeline._checks` 逐项对照：a~e、g~j、l 均实现（f 只报告），i 款四档 500 USDT 与丢弃比例 25% / 夏普 60% 判定一致（`pipeline.py:1334-1407`）。
 - 结论：**符合**，可以执行 1 号并启动 X0（服务器 HEAD 已与本提交一致）。
 
+
+## 2026-11-29 23:19 UTC 执行 1 号之前的前置复核（对象：研究框架与 R3 网格）
+
+- 会话开始一致性检查：`ledger.trials_used = 104` = Σ `rounds[].trials`（X0 4 + X1 12 + X2 8 + X3 8 + X4 8 + R3 16 + R1 24 + R2 12 + R4 12）+ 冻结仓位选择的试验 0；服务器 `artifacts/reports/EXPERIMENTS.log` 160 行、`kind=tuning = 104`、`kind=exec = 56` → **符合**（`void_history.trials = 153` 只记录，不计入 `trials_used`）。
+- 复核对象与最新提交哈希：`src/trade/research/` = `2c3afd9`、`src/trade/strategies/` = `edcaafd`、`scripts/portfolio_backtest.py` = `09a3747`、`configs/research.yaml` = `d891327`、`configs/strategies/round_R3.yaml` = `5c3b674`；与 2026-11-29 11:38 UTC 的 B 第 1~15 条“符合”复核对象相同 → **未变化，沿用 2026-11-29 11:38 UTC 的复核结论**。
+- R3 专项核对（`src/trade/strategies/ts_trend.py` 对 1 号第八部分 R3 与第五部分 B 第 15 条 f、h 款）：可交易集合 = BTCUSDT + ETHUSDT + 当月 U(R) 成交额前 8（`top_volume_universe`）；过去 L 天收益 > 0 做多、< 0 做空；BTC 过滤为“与 BTC 收益同号才开仓”；`weight = 1.0`（模式 A 不叠加 1/波动）；`rebalance_hours = 24`（锚定 UTC 00 点）；止损 `min(3 × ATR14(1d) ÷ 价格, 0.15)` → **符合**。
+- 网格：`configs/strategies/round_R3.yaml` 16 组 = 预登记 8 组（L ∈ {10, 20, 40, 80} × BTC 过滤 {1, 0}）× `sizing_mode ∈ {fixed_risk, vol_target}`，未增删参数、方向与规则 → **符合**（0 号调度第六部分 M7 第 3 条）。
+- B 第 14 条结果可信度测试：`python -m pytest -q tests/research tests/strategies` → `152 passed in 111.94s`（含 `tests/research/test_credibility.py`）→ **全部通过**。
+- 服务器：`~/trade` HEAD 同步至 `fb422fd`（`git rev-parse HEAD` = `fb422fd889ead89b70d1de6e0f1dbc13a90f26bf`，与本地一致），工作区干净；同步前后 `data/history/manifest.json` SHA256 均为 `bcb2dca3…`；同步方式为 `git bundle create develop` → scp → `git fetch` → `git checkout -f --detach fb422fd`，未执行 `git clean`。
+- 已完成轮次的数字：X0~X4 的 `rounds/X*.md` 与服务器 `artifacts/reports/X*/grid.json` 已在 2026-11-29（X1~X4 一节）逐项核对且相关文件未变化 → 沿用；`rounds/R3.md` 本轮新建（假设照抄 `hypotheses_R1_R10.md` §R3）。
+- 结论：**符合**，按第四部分第 8 条 a 款执行 1 号并从 R3 开始（1 号第十二部分第 5 条“再次发送本指令时从 R3 继续”）。
+
