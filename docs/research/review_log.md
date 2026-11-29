@@ -1101,3 +1101,9 @@ KeyError: 'YFIIUSDT'
 - `_verify_stop` 依赖 `openAlgoOrders` 返回 `side` / `quantity` / `triggerPrice` 三个字段，字段名只在 `docs/09` §3.2 的实测路径上确认过，尚未在真实账户验证。
 - R4 已在旧代码上跑完（12 次 tuning + 4 次 exec，`trials_used` 已计入 84），结果文件已删除，需在新代码上重跑后才能判定。
 
+### 2026-11-29 11:02 UTC 状态重置（使用者决定，未运行）
+
+- 把 `X0~X4`、`R3`、`R1`、`R2` 的 `status` 由 `reported_fail` / `failed` 改回 `pending`，`result` 前缀改为“【已作废·待重跑】”；`trials` 保留，`trials_used` 仍为 84（各轮之和 = 84，`yaml.safe_load` 校验通过）。
+- 目的：让 0 号调度按 ledger 顺序重新执行这批轮次（否则它会跳过它们、直接从 R4 开始）。
+- 未启动任何研究进程、未改动服务器、未读取任何未使用的最终检验窗口；重跑预计累计至多 168 次试验（预算 400）。
+
