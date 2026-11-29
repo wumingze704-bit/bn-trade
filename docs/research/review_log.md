@@ -1090,7 +1090,8 @@ KeyError: 'YFIIUSDT'
   - `reports/smoke` 14 / 28,515。
   - 合计 **116 个文件、25,430,186 字节**。
 - 本地 `artifacts/reports`：`R1_grid_local.json` 34,066 B、`R2_grid_local.json` 24,063 B（合计 2 文件 / 58,129 B）。
-- **未删除**（并在总账 `void_after_audit` 中说明）：`reports/EXPERIMENTS.log`（试验登记，删除会改变 `trials_used` 与 Deflated Sharpe 的试验基数）、`reports/_void_*`（研究重置前的作废历史）、各轮 `.log`（运行证据）、`docs/research/rounds/*.md` 与总账的各轮 `result`（判定证据链）。
+- 仓库内作废判定文档（`git rm`，历史可恢复）：`docs/research/rounds/{X0,X1,X2,X3,X4,R1,R2,R3}.md` 8 个文件 / 79,482 B；`docs/research/short_report.md` 1 个文件 / 6,506 B（X 轨报告，内容为 X0~X4 的作废结果）。
+- **未删除**（并在总账 `void_after_audit` 中说明）：`reports/EXPERIMENTS.log`（试验登记）、`reports/_void_*`（研究重置前的作废历史）、各轮 `.log`（运行证据）、`rounds/{R4,R5}.md`（只有规格与网格、无结果）、`hypotheses_R1_R10.md`（预登记假设，重跑的契约）、总账各轮 `result`（数字保留）。
 - 总账新增 `void_after_audit`：X0~X4、R3、R1、R2、R4 的判定作废、需用新代码重跑；`trials_used` 由 72 改为 **84**（`EXPERIMENTS.log` 的 `kind=tuning` 实测 84 条，其中 R4 12 条；R4 另有 4 条 `kind=exec`），R4 行 `trials` 由 0 改为 12。试验已消耗，不因删除结果而减少。
 
 ### 仍保留的残余风险（未自行决定）
