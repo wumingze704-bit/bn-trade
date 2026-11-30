@@ -421,4 +421,13 @@
   （tmux 会话 `R1`，`nice -n 10`）；日志 `artifacts/reports/R1.log`（旧的作废运行另存 `R1_void_20261128.log`）。
 - 起点状态：`trials_used = 120`；本轮 24 组（12 组参数 × {fixed_risk, vol_target}）+ 选中参数的 20 个种子 shuffle。
 
+### R1 重新启动（2026-11-30 16:10 UTC）
+
+- 上一次启动（14:22 UTC）没有留下任何输出：`artifacts/reports/R1.log` 为 0 字节、无 `artifacts/reports/R1/` 目录、
+  无残留进程、tmux `R1` 的 pane 是空 shell；`EXPERIMENTS.log` 仍为 120 条 `kind=tuning`，因此本次运行没有消耗试验。
+- 本会话前置复核见 `review_log.md` 2026-11-30 16:05 UTC（研究框架与 R1 网格未变化，沿用 2026-11-29 11:38 UTC 的
+  B 第 1~15 条结论；可信度测试 `152 passed`；服务器 HEAD `fb422fd` 与本地代码树一致）。
+- 重新启动：2026-11-30 16:10 UTC，`~/trade-venv/bin/python -u scripts/portfolio_backtest.py --grid configs/strategies/round_R1.yaml`
+  （tmux `R1`，`nice -n 10`，PID 2897197），日志 `artifacts/reports/R1.log`，网格与代码均未改动。
+
 

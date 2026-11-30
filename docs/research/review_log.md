@@ -1249,6 +1249,34 @@ KeyError: 'YFIIUSDT'
 - 结论：**符合**，可以执行 1 号并启动 X0（服务器 HEAD 已与本提交一致）。
 
 
+## 2026-11-30 16:05 UTC 执行 1 号之前的前置复核（对象：研究框架与 R1 网格，R1 重跑）
+
+- 会话开始一致性检查：`ledger.trials_used = 120` = Σ `rounds[].trials`（X0 4 + X1 12 + X2 8 + X3 8 + X4 8 +
+  R3 32 + R1 24 + R2 12 + R4 12）+ 冻结仓位选择的试验 0；服务器 `artifacts/reports/EXPERIMENTS.log` 180 行，
+  解析 `kind=tuning = 120`、`kind=exec = 60` → **符合**（`void_history.trials = 153` 只记录，不计入 `trials_used`）。
+- 复核对象与最新提交哈希：`src/trade/research/` = `2c3afd9`、`src/trade/strategies/` = `edcaafd`、
+  `scripts/portfolio_backtest.py` = `09a3747`、`configs/research.yaml` = `d891327`、`configs/sizing_research.yaml` = `d891327`、
+  `src/trade/common/` = `64a0dde`、`configs/strategies/round_R1.yaml` = `5c3b674`、
+  `src/trade/strategies/xs_momentum_ls.py` = `d891327`；全部与 2026-11-29 11:38 UTC 的 B 第 1~15 条“符合”复核对象相同
+  → **未变化，沿用 2026-11-29 11:38 UTC 的复核结论**。
+- R1 专项：`xs_momentum_ls.py` 对照 1 号第八部分 R1 与第五部分 B 第 15 条 a、d、f、j 款：打分 = L 天对数收益
+  （`end_offset = score_lag_hours = 4`，不用决策时刻未收盘 K 线）÷ 同窗口 1h 波动；资金费双侧分位过滤
+  （`funding_quantiles`，低于 10% 分位且为负不做空、高于 90% 分位且为正不做多）；做空候选上线 ≥ `min_listing_days = 90`
+  （`view.listing_age_days` 取 `first_listing_ms`）；`select_extremes` 的 `require_long_positive / require_short_negative`
+  = 做多只取打分 > 0、做空只取 < 0（f 款）；缓冲区 `2 × top_k`；止损 `atr_stop(bucket_hours=4, period=14, mult=3, max=0.15)`
+  → **符合**。
+- B 第 14 条结果可信度测试：`python -m pytest -q tests/research tests/strategies` → `152 passed in 100.34s`
+  （含 `tests/research/test_credibility.py`）→ **全部通过**。
+- 服务器：`~/trade` 的 `git rev-parse HEAD` = `fb422fd889ead89b70d1de6e0f1dbc13a90f26bf`，与本地的代码树一致
+  （本地 `5bcb5fc` 只增加 `docs/research/` 文档）；工作区干净；无 `trade-runner*` 单元、无研究进程。
+- 已判定轮次的数字：X0~X4 与 R3 的 `rounds/*.md` 与服务器 `artifacts/reports/*/grid.json` 已于 2026-11-29 逐项核对，
+  相关文件此后未变化 → 沿用；`rounds/R1.md` 假设部分照抄 `hypotheses_R1_R10.md` §R1，结果仍写“未运行”。
+- 运行异常（非缺陷）：上一会话 2026-11-30 14:22 UTC 启动的 R1（服务器 tmux `R1`）留下 0 字节的 `artifacts/reports/R1.log`、
+  没有 `artifacts/reports/R1/` 目录、没有残留进程与 tmux 命令输出（pane 为空 shell），说明该进程在数据加载阶段被终止、
+  未写出任何结果与 `kind=tuning` 记录（`EXPERIMENTS.log` 仍为 120 条 tuning）。本次按同一命令、同一 HEAD 重新启动 R1，
+  不改网格、不改代码。
+- 结论：**符合**，按第四部分第 8 条 a 款执行 1 号并从 R1 继续。
+
 ## 2026-11-29 23:19 UTC 执行 1 号之前的前置复核（对象：研究框架与 R3 网格）
 
 - 会话开始一致性检查：`ledger.trials_used = 104` = Σ `rounds[].trials`（X0 4 + X1 12 + X2 8 + X3 8 + X4 8 + R3 16 + R1 24 + R2 12 + R4 12）+ 冻结仓位选择的试验 0；服务器 `artifacts/reports/EXPERIMENTS.log` 160 行、`kind=tuning = 104`、`kind=exec = 56` → **符合**（`void_history.trials = 153` 只记录，不计入 `trials_used`）。
