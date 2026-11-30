@@ -440,5 +440,16 @@
 - 试验：`EXPERIMENTS.log` 新增 24 条 `kind=tuning` + 4 条 `kind=exec`（累计 144 / 64）；`trials_used` 120 → 144。
 - 下一步：R2（资金费拥挤多空，12 组）。
 
+## R2（重跑，2026-11-30 23:16 UTC 启动）
+
+- 假设与网格已在 `docs/research/rounds/R2.md` 预登记（照抄 `hypotheses_R1_R10.md` §R2，12 组 = 6 组 × {A, B}）。
+- 前置复核：见 `review_log.md` 2026-11-30 23:15 UTC（研究框架与 R2 网格未变化，沿用 2026-11-29 11:38 UTC 的
+  B 第 1~15 条结论；`funding_carry_ls.py` 逐条对照第八部分 R2 符合；可信度测试 `152 passed`）。
+- 服务器 `~/trade` HEAD = `fb422fd`（与本地代码树一致）；命令
+  `~/trade-venv/bin/python -u scripts/portfolio_backtest.py --grid configs/strategies/round_R2.yaml`
+  （tmux `R2`，`nice -n 10`，PID 3001007）；日志 `artifacts/reports/R2.log`，结果 `artifacts/reports/R2/`。
+- 起点状态：`trials_used = 144`；本轮 12 组 + 选中参数的 20 个种子 shuffle。
+
+
 
 
