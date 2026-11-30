@@ -430,4 +430,15 @@
 - 重新启动：2026-11-30 16:10 UTC，`~/trade-venv/bin/python -u scripts/portfolio_backtest.py --grid configs/strategies/round_R1.yaml`
   （tmux `R1`，`nice -n 10`，PID 2897197），日志 `artifacts/reports/R1.log`，网格与代码均未改动。
 
+### R1 结果（2026-11-30 21:46 UTC 结束，约 5h36m）
+
+- 信号口径夏普 **−1.6404**、净 **−42.06%**、复合月化 −1.007%、最大回撤 46.60%、最长水下 1,640 天、
+  5 折 1 折为正；成本 1,392.28（占毛 48.8%）、换手 278.5、资金费 −24.67；多头毛 −3,021.60、空头毛 +166.57；
+  实现 β +0.0025、alpha 夏普 −1.6490、bootstrap 下限 < 0、DSR 4.48e−14；cost2x −57.42%、delay1 −0.4436、
+  shuffle 20 种子 [−3.0248, −1.2458]（最高仍高于 base）；四档丢弃 44.0%/34.2%/36.9%/41.9%，净收益全为负。
+- 判定 `failed`（a、b、c、d、e、g、h、i、j 不通过）；不做修订，理由见 `rounds/R1.md` 与 `decisions.md`。
+- 试验：`EXPERIMENTS.log` 新增 24 条 `kind=tuning` + 4 条 `kind=exec`（累计 144 / 64）；`trials_used` 120 → 144。
+- 下一步：R2（资金费拥挤多空，12 组）。
+
+
 
