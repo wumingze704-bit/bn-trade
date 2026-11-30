@@ -410,3 +410,15 @@
 - 试验：`EXPERIMENTS.log` 新增 16 条 `kind=tuning` + 4 条 `kind=exec`（累计 120 / 60）；`trials_used` 104 → 120。
 - 下一步：R1（截面动量多空，24 组）。
 
+## R1（重跑，2026-11-30 14:22 UTC 启动）
+
+- 前置复核：研究框架与 R1 策略模块的提交哈希与 2026-11-29 23:19 UTC 复核相同（`src/trade/research/` = `2c3afd9`、
+  `src/trade/strategies/` = `edcaafd`，`xs_momentum_ls.py` 逐条对照第八部分 R1 与 B 第 15 条 a、d、f、j 款符合：
+  打分 = L 天对数收益（截止决策前 4h）÷ 同窗口 1h 波动、资金费双侧分位过滤、做空候选上线 ≥ 90 天、
+  做多只取打分 > 0 / 做空只取 < 0、止损 3 × ATR14(4h) ≤ 15%、缓冲区 2K），沿用该次 B 第 1~15 条“符合”结论。
+- 服务器 `~/trade` HEAD = `fb422fd`（与本地一致），R3 之后未改代码。
+- 命令：`~/trade-venv/bin/python -u scripts/portfolio_backtest.py --grid configs/strategies/round_R1.yaml`
+  （tmux 会话 `R1`，`nice -n 10`）；日志 `artifacts/reports/R1.log`（旧的作废运行另存 `R1_void_20261128.log`）。
+- 起点状态：`trials_used = 120`；本轮 24 组（12 组参数 × {fixed_risk, vol_target}）+ 选中参数的 20 个种子 shuffle。
+
+
