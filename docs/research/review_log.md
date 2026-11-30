@@ -1249,7 +1249,30 @@ KeyError: 'YFIIUSDT'
 - 结论：**符合**，可以执行 1 号并启动 X0（服务器 HEAD 已与本提交一致）。
 
 
+## 2026-11-30 23:15 UTC 执行 1 号之前的前置复核（对象：研究框架与 R2 网格）
+
+- 会话一致性：`ledger.trials_used = 144` = Σ `rounds[].trials`（X0 4 + X1 12 + X2 8 + X3 8 + X4 8 + R3 32 +
+  R1 48 + R2 12 + R4 12）+ 冻结仓位选择的试验 0；服务器 `EXPERIMENTS.log` 解析 `kind=tuning = 144`、
+  `kind=exec = 64` → **符合**。
+- 复核对象与提交哈希：`src/trade/research/` = `2c3afd9`、`src/trade/strategies/` = `edcaafd`、
+  `scripts/portfolio_backtest.py` = `09a3747`、`configs/research.yaml` = `d891327`、
+  `configs/strategies/round_R2.yaml` = `5c3b674`、`src/trade/strategies/funding_carry_ls.py` = `d891327`
+  → 与 2026-11-29 11:38 UTC 的 B 第 1~15 条“符合”复核对象相同，**未变化，沿用该次结论**。
+- R2 专项：打分 = 过去 D 天平均小时化资金费率（`View.funding_hourly_mean(lookback_days × 24)`，只用已结算结算点）；
+  `high_side_long=False` → 做空最高费率 K 个、做多最低费率 K 个；`rebalance_hours = 8`（引擎按 UTC 00/08/16 锚定）；
+  止损 `atr_stop(bucket_hours=4, period=14, mult=3, max=0.15)`；缓冲区 `2 × top_k`；资金费缺失返回 None 不参与
+  → 与 1 号第八部分 R2 **符合**。
+- B 第 14 条可信度测试：`python -m pytest -q tests/research tests/strategies` → `152 passed`（本轮开始前，含
+  `test_credibility.py`）→ **全部通过**。
+- 已判定轮次：X0~X4、R3、R1 的数字已在本会话逐项与 `grid.json` 核对（R1 见 `rounds/R1.md`），相关文件此后未变化。
+- 服务器 `~/trade` HEAD = `fb422fd889ead89b70d1de6e0f1dbc13a90f26bf`，与本地代码树一致；工作区干净；
+  无 `trade-runner*` 单元、无研究进程。
+- 结论：**符合**，按第四部分第 8 条 a 款执行 1 号并启动 R2。
+
+
+
 ## 2026-11-30 16:05 UTC 执行 1 号之前的前置复核（对象：研究框架与 R1 网格，R1 重跑）
+
 
 - 会话开始一致性检查：`ledger.trials_used = 120` = Σ `rounds[].trials`（X0 4 + X1 12 + X2 8 + X3 8 + X4 8 +
   R3 32 + R1 24 + R2 12 + R4 12）+ 冻结仓位选择的试验 0；服务器 `artifacts/reports/EXPERIMENTS.log` 180 行，
