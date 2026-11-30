@@ -403,5 +403,10 @@
   （tmux 会话 `R3`，`nice -n 10`）；日志 `artifacts/reports/R3.log`（旧的作废运行另存 `R3_void_20261128.log`），
   结果 `artifacts/reports/R3/grid.json`、逐组 `artifacts/reports/R3/groups/`。
 - 起点状态：`trials_used = 104`；本轮 16 组（8 组参数 × {fixed_risk, vol_target}）+ 选中参数的 20 个种子 shuffle。
-- 进度：2026-11-29 23:56 UTC 仍在第 1 组（进程 99% CPU、RSS 1.08 GB）；每组完成即写入 `groups/`，中断后可按哈希断点续跑。
+- 结果：2026-11-30 03:54 UTC 结束（约 4 小时 34 分）。信号口径夏普 0.4386、净 +34.81%、复合月化 +0.556%、
+  5 折 3 折为正、bootstrap [−0.000171, +0.000656]、DSR 0.02407；cost2x +27.11%、delay1 −0.0324、
+  shuffle 20 种子最高 0.4254 < base；四档丢弃 45.8%/22.8%/24.3%/17.8%，进取/激进/极限满足 i 款。
+  达标项 b、e、g、h、i 通过，a、c、d 不通过 → `failed`，不做修订（诊断与理由见 `rounds/R3.md`）。
+- 试验：`EXPERIMENTS.log` 新增 16 条 `kind=tuning` + 4 条 `kind=exec`（累计 120 / 60）；`trials_used` 104 → 120。
+- 下一步：R1（截面动量多空，24 组）。
 
